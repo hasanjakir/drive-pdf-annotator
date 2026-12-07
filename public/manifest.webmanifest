@@ -1,0 +1,13 @@
+{
+  "name": "Drive PDF Annotator",
+  "short_name": "PDF Annotator",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#e9e9ee",
+  "theme_color": "#fafafc",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

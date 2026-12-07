@@ -1,0 +1,163 @@
+// Annotation model. Every item has a unique id and an updatedAt timestamp.
+// Deletion is a tombstone (deleted: true), so merging two copies is a simple
+// "newest version of each id wins" and never loses another device's work.
+
+export type Tool = 'pen' | 'highlighter' | 'eraser' | 'note' | 'hand';
+
+/** x, y are fractions (0..1) of the page width/height; p is pen pressure. */
+export type Pt = [x: number, y: number, p: number];
+
+interface Base {
+  id: string;
+  page: number; // 1-based
+  updatedAt: number;
+  deleted?: boolean;
+  device?: string;
+}
+
+export interface Stroke extends Base {
+  kind: 'stroke';
+  tool: 'pen' | 'highlighter';
+  color: string;
+  /** Line width as a fraction of page width. */
+  width: number;
+  points: Pt[];
+}
+
+export interface Note extends Base {
+  kind: 'note';
+  x: number;
+  y: number;
+  text: string;
+}
+
+export type Item = Stroke | Note;
+
+export interface AnnotationDoc {
+  format: 'drive-pdf-annotator/1';
+  pdfId: string;
+  items: Record<string, Item>;
+}
+
+export function emptyDoc(pdfId: string): AnnotationDoc {
+  return { format: 'drive-pdf-annotator/1', pdfId, items: {} };
+}
+
+export function newId(): string {
+  return crypto.randomUUID();
+}
+
+export function deviceId(): string {
+  let id = localStorage.getItem('deviceId');
+  if (!id) {
+    id = newId().slice(0, 8);
+    localStorage.setItem('deviceId', id);
+  }
+  return id;
+}
+
+function newer(a: Item, b: Item): Item {
+  if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? a : b;
+  if (!!a.deleted !== !!b.deleted) return a.deleted ? a : b;
+  return a;
+}
+
+export function merge(a: AnnotationDoc, b: AnnotationDoc): AnnotationDoc {
+  const items: Record<string, Item> = { ...a.items };
+  for (const [id, item] of Object.entries(b.items)) {
+    items[id] = items[id] ? newer(items[id], item) : item;
+  }
+  return { ...a, items };
+}
+
+/** True if `a` contains something `b` lacks or has an older version of. */
+export function hasNewerThan(a: AnnotationDoc, b: AnnotationDoc): boolean {
+  for (const [id, item] of Object.entries(a.items)) {
+    const other = b.items[id];
+    if (!other || item.updatedAt > other.updatedAt || (item.deleted && !other.deleted)) return true;
+  }
+  return false;
+}
+
+export function parseDoc(text: string, pdfId: string): AnnotationDoc {
+  try {
+    const d = JSON.parse(text);
+    if (d && typeof d.items === 'object') return { format: 'drive-pdf-annotator/1', pdfId, items: d.items };
+  } catch {
+    /* fall through */
+  }
+  return emptyDoc(pdfId);
+}
+
+export function itemsForPage(doc: AnnotationDoc, page: number): Item[] {
+  return Object.values(doc.items).filter((i) => i.page === page && !i.deleted);
+}
+
+export function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke, w: number, h: number): void {
+  if (s.points.length === 0) return;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = s.color;
+  if (s.tool === 'highlighter') {
+    ctx.globalAlpha = 0.35;
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.lineCap = 'butt';
+    ctx.beginPath();
+    ctx.lineWidth = s.width * w;
+    s.points.forEach(([x, y], i) => (i ? ctx.lineTo(x * w, y * h) : ctx.moveTo(x * w, y * h)));
+    if (s.points.length === 1) ctx.lineTo(s.points[0][0] * w + 0.5, s.points[0][1] * h);
+    ctx.stroke();
+  } else {
+    // Pressure-sensitive pen: draw segment by segment with varying width.
+    const pts = s.points;
+    if (pts.length === 1) {
+      ctx.beginPath();
+      ctx.fillStyle = s.color;
+      ctx.arc(pts[0][0] * w, pts[0][1] * h, (s.width * w * (0.5 + pts[0][2])) / 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let i = 1; i < pts.length; i++) {
+      const [x0, y0, p0] = pts[i - 1];
+      const [x1, y1, p1] = pts[i];
+      ctx.beginPath();
+      ctx.lineWidth = s.width * w * (0.5 + (p0 + p1) / 2);
+      ctx.moveTo(x0 * w, y0 * h);
+      ctx.lineTo(x1 * w, y1 * h);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/** Distance from point to segment, in normalized units scaled by aspect. */
+function segDist(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = dx * dx + dy * dy;
+  let t = len ? ((px - ax) * dx + (py - ay) * dy) / len : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/** Returns ids of strokes on `page` that pass within `radius` (fraction of width) of (x, y). */
+export function hitTest(doc: AnnotationDoc, page: number, x: number, y: number, radius: number, aspect: number): string[] {
+  const hits: string[] = [];
+  for (const item of itemsForPage(doc, page)) {
+    if (item.kind === 'stroke') {
+      const pts = item.points;
+      const r = radius + item.width / 2;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[Math.max(0, i - 1)];
+        const b = pts[i];
+        if (segDist(x, y * aspect, a[0], a[1] * aspect, b[0], b[1] * aspect) <= r) {
+          hits.push(item.id);
+          break;
+        }
+      }
+    } else if (Math.hypot(item.x - x, (item.y - y) * aspect) <= radius + 0.015) {
+      hits.push(item.id);
+    }
+  }
+  return hits;
+}
