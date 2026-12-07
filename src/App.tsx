@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { clientIdConfigured, consumeRedirect, getToken, hasSignedInBefore, signIn, signOut } from './auth';
 import type { DriveItem } from './drive';
 import { AuthError, FOLDER_MIME, download, getMeta, listComputers, listFolder, searchPdfs } from './drive';
@@ -219,7 +219,12 @@ function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onClose: () => void
     loadJSON('pen', { tool: 'pen', color: COLORS[0], width: 0.0025, penOnly: false }),
   );
   const [zoom, setZoom] = useState(1);
-  const [undo, setUndo] = useState<Item[][]>([]);
+  // Undo/redo stacks hold the previous versions of the items an action changed.
+  const undoRef = useRef<Item[][]>([]);
+  const redoRef = useRef<Item[][]>([]);
+  const [, setHistoryTick] = useState(0);
+  const bump = () => setHistoryTick((t) => t + 1);
+  const [paletteAt, setPalette] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     localStorage.setItem('pen', JSON.stringify(settings));
@@ -234,25 +239,41 @@ function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onClose: () => void
     if (status === 'auth') onError(new AuthError('expired'));
   }, [status, onError]);
 
-  const doUndo = useCallback(() => {
-    setUndo((stack) => {
-      const last = stack[stack.length - 1];
-      if (!last) return stack;
+  const pushUndo = useCallback((items: Item[]) => {
+    undoRef.current = [...undoRef.current.slice(-199), items];
+    redoRef.current = [];
+    bump();
+  }, []);
+
+  const step = useCallback(
+    (from: React.RefObject<Item[][]>, to: React.RefObject<Item[][]>) => {
+      const last = from.current.pop();
+      if (!last || !doc) return;
+      // Remember the current versions so the step can be reversed.
+      to.current.push(last.map((it) => doc.items[it.id] ?? { ...it, deleted: true }));
       apply(last.map((it) => ({ ...it, updatedAt: Date.now(), device: deviceId() })));
-      return stack.slice(0, -1);
-    });
-  }, [apply]);
+      bump();
+    },
+    [doc, apply],
+  );
+  const doUndo = useCallback(() => step(undoRef, redoRef), [step]);
+  const doRedo = useCallback(() => step(redoRef, undoRef), [step]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if ((k === 'z' && e.shiftKey) || k === 'y') {
+        e.preventDefault();
+        doRedo();
+      } else if (k === 'z') {
         e.preventDefault();
         doUndo();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [doUndo]);
+  }, [doUndo, doRedo]);
 
   const setTool = (tool: Tool) =>
     setSettings((s) => ({
@@ -325,12 +346,25 @@ function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onClose: () => void
             </select>
           </>
         )}
+        {settings.tool === 'highlighter' && (
+          <label className="toggle" title="Highlights cover the text under your stroke">
+            <input
+              type="checkbox"
+              checked={settings.snapText !== false}
+              onChange={(e) => setSettings((s) => ({ ...s, snapText: e.target.checked }))}
+            />
+            Snap to text
+          </label>
+        )}
         <label className="toggle" title="When on, fingers scroll and only a pen/Apple Pencil draws">
           <input type="checkbox" checked={settings.penOnly} onChange={(e) => setSettings((s) => ({ ...s, penOnly: e.target.checked }))} />
           Pencil only
         </label>
-        <button onClick={doUndo} disabled={!undo.length} title="Undo (Ctrl+Z)">
+        <button onClick={doUndo} disabled={!undoRef.current.length} title="Undo (Ctrl+Z)">
           ↶
+        </button>
+        <button onClick={doRedo} disabled={!redoRef.current.length} title="Redo (Ctrl+Y)">
+          ↷
         </button>
         <button onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}>−</button>
         <span className="muted">{Math.round(zoom * 100)}%</span>
@@ -340,6 +374,57 @@ function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onClose: () => void
         </button>
         <span className={'status ' + status}>{STATUS_TEXT[status]}</span>
       </header>
+      {paletteAt && (
+        <div className="palette-backdrop" onPointerDown={() => setPalette(null)}>
+          <div
+            className="palette"
+            style={{
+              left: Math.min(Math.max(8, paletteAt.x - 150), window.innerWidth - 308),
+              top: paletteAt.y + 24 + 150 > window.innerHeight ? paletteAt.y - 150 : paletteAt.y + 24,
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="row">
+              {tools.map(([t, icon, label]) => (
+                <button
+                  key={t}
+                  className={settings.tool === t ? 'active' : ''}
+                  onClick={() => {
+                    setTool(t);
+                    if (t !== 'pen' && t !== 'highlighter') setPalette(null);
+                  }}
+                  title={label}
+                >
+                  {icon}
+                </button>
+              ))}
+            </div>
+            {(settings.tool === 'pen' || settings.tool === 'highlighter') && (
+              <div className="row">
+                {(settings.tool === 'highlighter' ? HL_COLORS : COLORS).map((c) => (
+                  <button
+                    key={c}
+                    className={'swatch' + (settings.color === c ? ' active' : '')}
+                    style={{ background: c }}
+                    onClick={() => {
+                      setSettings((s) => ({ ...s, color: c }));
+                      setPalette(null);
+                    }}
+                  />
+                ))}
+              </div>
+            )}
+            <div className="row">
+              <button onClick={doUndo} disabled={!undoRef.current.length}>
+                ↶ Undo
+              </button>
+              <button onClick={doRedo} disabled={!redoRef.current.length}>
+                ↷ Redo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {bytes && doc ? (
         <Viewer
           bytes={bytes}
@@ -347,7 +432,8 @@ function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onClose: () => void
           apply={apply}
           settings={settings}
           zoom={zoom}
-          onUndoStack={(items) => setUndo((u) => [...u.slice(-99), items])}
+          onUndoStack={pushUndo}
+          onPalette={(x, y) => setPalette({ x, y })}
         />
       ) : (
         <div className="center">Downloading PDF…</div>

@@ -4,7 +4,9 @@ Read and annotate PDFs stored in your Google Drive, from a Windows laptop and an
 with annotations synced between devices within a few seconds.
 
 - Installable web app (PWA): Edge/Chrome on Windows, Safari "Add to Home Screen" on iPad.
-- Pen (pressure-sensitive with Apple Pencil), highlighter, eraser, text notes, undo.
+- Pen (pressure-sensitive with Apple Pencil), highlighter that snaps to the text under it, eraser, text notes, undo/redo.
+- Hold the Apple Pencil still on the page (~0.5 s) or right-click to open a tool palette at that spot.
+  (Safari doesn't expose Pencil squeeze or double-tap to web apps.)
 - "Pencil only" mode: fingers scroll, only the Pencil/stylus draws (palm rejection).
 - Your PDFs are never modified. Annotations live in a small sidecar file next to each PDF
   (`<name>.pdf.annotations.json`), so they never conflict with the PDF itself.

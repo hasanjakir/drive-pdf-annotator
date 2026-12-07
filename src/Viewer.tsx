@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 // Legacy build: works on older Safari / iPadOS versions too.
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import type { AnnotationDoc, Item, Note, Pt, Stroke, Tool } from './annotations';
-import { deviceId, drawStroke, hitTest, itemsForPage, newId } from './annotations';
+import type { AnnotationDoc, Highlight, Item, Note, Pt, Stroke, Tool } from './annotations';
+import { deviceId, drawHighlight, drawStroke, hitTest, itemsForPage, newId } from './annotations';
+import type { TextRun } from './textSnap';
+import { loadTextRuns, snapToText } from './textSnap';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -12,6 +14,7 @@ export interface PenSettings {
   color: string;
   width: number; // fraction of page width
   penOnly: boolean; // fingers scroll, only Apple Pencil / stylus draws
+  snapText?: boolean; // highlighter snaps to text (default on)
 }
 
 interface Props {
@@ -21,6 +24,8 @@ interface Props {
   settings: PenSettings;
   zoom: number;
   onUndoStack: (push: Item[]) => void;
+  /** Open the tool palette at a screen position (Pencil hold or right-click). */
+  onPalette: (x: number, y: number) => void;
 }
 
 interface PageSize {
@@ -28,7 +33,7 @@ interface PageSize {
   h: number;
 }
 
-export default function Viewer({ bytes, doc, apply, settings, zoom, onUndoStack }: Props) {
+export default function Viewer({ bytes, doc, apply, settings, zoom, onUndoStack, onPalette }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [pdf, setPdf] = useState<pdfjs.PDFDocumentProxy | null>(null);
   const [sizes, setSizes] = useState<PageSize[]>([]);
@@ -90,6 +95,7 @@ export default function Viewer({ bytes, doc, apply, settings, zoom, onUndoStack 
             settings={settings}
             scroller={scrollRef}
             onUndoStack={onUndoStack}
+            onPalette={onPalette}
           />
         ))}
     </div>
@@ -107,9 +113,12 @@ interface PageProps {
   settings: PenSettings;
   scroller: React.RefObject<HTMLDivElement | null>;
   onUndoStack: (push: Item[]) => void;
+  onPalette: (x: number, y: number) => void;
 }
 
-function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scroller, onUndoStack }: PageProps) {
+const HOLD_MS = 500;
+
+function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scroller, onUndoStack, onPalette }: PageProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const pdfCanvas = useRef<HTMLCanvasElement>(null);
   const inkCanvas = useRef<HTMLCanvasElement>(null);
@@ -158,6 +167,23 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
     };
   }, [visible, pdf, pageNum, cssWidth, dpr]);
 
+  // Text positions for snapping highlights, loaded once per page.
+  const textRuns = useRef<TextRun[] | null>(null);
+  useEffect(() => {
+    if (!visible || textRuns.current) return;
+    let cancelled = false;
+    pdf
+      .getPage(pageNum)
+      .then(loadTextRuns)
+      .then((r) => {
+        if (!cancelled) textRuns.current = r;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, pdf, pageNum]);
+
   // Redraw ink whenever items or size change.
   const redraw = (extra?: Stroke) => {
     const c = inkCanvas.current;
@@ -165,7 +191,10 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
     const ctx = c.getContext('2d')!;
     ctx.setTransform(inkScale, 0, 0, inkScale, 0, 0);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
-    for (const it of items) if (it.kind === 'stroke') drawStroke(ctx, it, cssWidth, cssHeight);
+    for (const it of items) {
+      if (it.kind === 'stroke') drawStroke(ctx, it, cssWidth, cssHeight);
+      else if (it.kind === 'highlight') drawHighlight(ctx, it, cssWidth, cssHeight);
+    }
     if (extra) drawStroke(ctx, extra, cssWidth, cssHeight);
   };
   useEffect(() => {
@@ -184,6 +213,29 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
   // --- Input handling ---
   const live = useRef<Stroke | null>(null);
   const touchPan = useRef<{ id: number; x: number; y: number } | null>(null);
+  const hold = useRef<{ timer: number; x: number; y: number } | null>(null);
+
+  const cancelHold = () => {
+    if (hold.current) window.clearTimeout(hold.current.timer);
+    hold.current = null;
+  };
+
+  // Pencil held still for HOLD_MS opens the tool palette instead of drawing.
+  const startHold = (e: React.PointerEvent) => {
+    cancelHold();
+    if (e.pointerType !== 'pen') return;
+    const { clientX, clientY } = e;
+    hold.current = {
+      x: clientX,
+      y: clientY,
+      timer: window.setTimeout(() => {
+        hold.current = null;
+        live.current = null;
+        redraw();
+        onPalette(clientX, clientY);
+      }, HOLD_MS),
+    };
+  };
 
   const toPt = (e: PointerEvent | React.PointerEvent): Pt => {
     const r = inkCanvas.current!.getBoundingClientRect();
@@ -202,6 +254,7 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
   const drawing = settings.tool !== 'hand';
 
   const onDown = (e: React.PointerEvent) => {
+    startHold(e);
     if (!drawing) return;
     if (e.pointerType === 'touch' && settings.penOnly) {
       touchPan.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
@@ -209,7 +262,11 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
     }
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic or already-released pointer */
+    }
     const pt = toPt(e);
     if (settings.tool === 'eraser') {
       eraseAt(pt);
@@ -231,6 +288,7 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
   };
 
   const onMove = (e: React.PointerEvent) => {
+    if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) > 6) cancelHold();
     const pan = touchPan.current;
     if (pan && pan.id === e.pointerId) {
       scroller.current?.scrollBy(pan.x - e.clientX, pan.y - e.clientY);
@@ -253,6 +311,12 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
   };
 
   const onUp = (e: React.PointerEvent) => {
+    const wasHolding = !!hold.current;
+    cancelHold();
+    if (!wasHolding && e.pointerType === 'pen' && !live.current && settings.tool !== 'note' && settings.tool !== 'eraser' && drawing) {
+      // Hold fired: palette is open, nothing to commit.
+      return;
+    }
     if (touchPan.current?.id === e.pointerId) {
       touchPan.current = null;
       return;
@@ -271,6 +335,16 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
     live.current = null;
     if (!s || !s.id) return;
     s.points = s.points.map(([x, y, p]) => [Math.round(x * 1e4) / 1e4, Math.round(y * 1e4) / 1e4, p]);
+    if (s.tool === 'highlighter' && settings.snapText !== false && textRuns.current) {
+      const rects = snapToText(textRuns.current, s.points);
+      if (rects) {
+        const h: Highlight = { kind: 'highlight', id: s.id, page: pageNum, color: s.color, rects, updatedAt: Date.now(), device: deviceId() };
+        onUndoStack([{ ...h, deleted: true }]);
+        apply([h]);
+        redraw();
+        return;
+      }
+    }
     onUndoStack([{ ...s, deleted: true }]);
     apply([{ ...s, updatedAt: Date.now() }]);
   };
@@ -292,7 +366,14 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
-        onPointerCancel={onUp}
+        onPointerCancel={(e) => {
+          cancelHold();
+          onUp(e);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onPalette(e.clientX, e.clientY);
+        }}
       />
       {items
         .filter((i): i is Note => i.kind === 'note')

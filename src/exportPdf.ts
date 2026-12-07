@@ -1,4 +1,4 @@
-import { LineCapStyle, PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { BlendMode, LineCapStyle, PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type { AnnotationDoc } from './annotations';
 
 function hexToRgb(hex: string) {
@@ -31,6 +31,18 @@ export async function exportAnnotated(bytes: ArrayBuffer, doc: AnnotationDoc): P
           color,
           opacity: hl ? 0.35 : 1,
           lineCap: hl ? LineCapStyle.Butt : LineCapStyle.Round,
+        });
+      }
+    } else if (item.kind === 'highlight') {
+      for (const [x, y, w, h] of item.rects) {
+        page.drawRectangle({
+          x: X(x),
+          y: Y(y + h),
+          width: w * box.width,
+          height: h * box.height,
+          color: hexToRgb(item.color),
+          opacity: 0.38,
+          blendMode: BlendMode.Multiply,
         });
       }
     } else {

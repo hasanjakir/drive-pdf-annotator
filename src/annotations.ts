@@ -31,7 +31,14 @@ export interface Note extends Base {
   text: string;
 }
 
-export type Item = Stroke | Note;
+/** Text highlight snapped to the PDF's text. Rects are [x, y, w, h] as page fractions. */
+export interface Highlight extends Base {
+  kind: 'highlight';
+  color: string;
+  rects: [number, number, number, number][];
+}
+
+export type Item = Stroke | Note | Highlight;
 
 export interface AnnotationDoc {
   format: 'drive-pdf-annotator/1';
@@ -130,6 +137,15 @@ export function drawStroke(ctx: CanvasRenderingContext2D, s: Stroke, w: number, 
   ctx.restore();
 }
 
+export function drawHighlight(ctx: CanvasRenderingContext2D, h: Highlight, w: number, ht: number): void {
+  ctx.save();
+  ctx.globalAlpha = 0.38;
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.fillStyle = h.color;
+  for (const [x, y, rw, rh] of h.rects) ctx.fillRect(x * w, y * ht, rw * w, rh * ht);
+  ctx.restore();
+}
+
 /** Distance from point to segment, in normalized units scaled by aspect. */
 function segDist(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
   const dx = bx - ax;
@@ -155,6 +171,10 @@ export function hitTest(doc: AnnotationDoc, page: number, x: number, y: number, 
           break;
         }
       }
+    } else if (item.kind === 'highlight') {
+      const r = radius;
+      if (item.rects.some(([rx, ry, rw, rh]) => x >= rx - r && x <= rx + rw + r && y * aspect >= (ry - r) * aspect && y <= ry + rh + r / aspect))
+        hits.push(item.id);
     } else if (Math.hypot(item.x - x, (item.y - y) * aspect) <= radius + 0.015) {
       hits.push(item.id);
     }
