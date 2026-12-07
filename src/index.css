@@ -53,6 +53,8 @@
 }
 [data-tone='dim'] .dark-pages .page { filter: invert(.8) hue-rotate(180deg) sepia(.08); }
 * { box-sizing: border-box; }
+.ring { display: inline-block; border-radius: 50%; border: 1.5px solid currentColor; }
+.eraser-cursor { fill: rgba(128,128,128,.12); stroke: #888; pointer-events: none; }
 html, body, #root { height: 100%; margin: 0; }
 body {
   font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;

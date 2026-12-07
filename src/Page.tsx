@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { AnnotationDoc, Highlight, Item, Note, Pt, Shape, Signature, Stroke } from './annotations';
 import { savedSignature } from './SignaturePad';
-import { deviceColor, deviceId, deviceName, hitTest, itemPoints, moveItem, newId, pointInPolygon } from './annotations';
+import { deviceColor, deviceId, deviceName, eraseStrokePart, hitTest, itemPoints, moveItem, newId, pointInPolygon } from './annotations';
 import { arrowHead } from './exportPdf';
 import { UNITS, penGeometry, polyline } from './ink';
 import type { TextRun } from './textSnap';
@@ -339,13 +339,64 @@ function PageImpl(props: PageProps) {
     return [(e.clientX - rc.left) / rc.width, (e.clientY - rc.top) / rc.height, Math.round(p * 100) / 100];
   };
 
-  const eraseAt = (pt: Pt) => {
+  // Eraser: removes only the ink it passes over (or whole items in "whole stroke" mode).
+  // One drag is one undo step.
+  const eraseUndo = useRef(new Map<string, Item>());
+  const lastErase = useRef<[number, number] | null>(null);
+  const eraserR = settings.eraserSize ?? 0.014;
+  const eraseAlong = (to: [number, number][]) => {
+    // Fill in the eraser's path so fast moves don't skip ink.
+    const centers: [number, number][] = [];
+    let prev = lastErase.current;
+    for (const p of to) {
+      if (prev) {
+        const len = Math.hypot(p[0] - prev[0], (p[1] - prev[1]) * aspect);
+        const n = Math.min(40, Math.floor(len / (eraserR / 2)));
+        for (let k = 1; k <= n; k++) centers.push([prev[0] + ((p[0] - prev[0]) * k) / (n + 1), prev[1] + ((p[1] - prev[1]) * k) / (n + 1)]);
+      }
+      centers.push(p);
+      prev = p;
+    }
+    lastErase.current = prev;
     const doc = getDoc();
-    const ids = hitTest(doc, pageNum, pt[0], pt[1], 0.012, aspect);
-    if (!ids.length) return;
+    const ids = new Set<string>();
+    for (const [x, y] of centers) for (const id of hitTest(doc, pageNum, x, y, eraserR, aspect)) ids.add(id);
+    if (!ids.size) return;
     const now = Date.now();
-    onUndoStack(ids.map((id) => doc.items[id]));
-    apply(ids.map((id) => ({ ...doc.items[id], deleted: true, updatedAt: now, device: deviceId() }) as Item));
+    const changes: Item[] = [];
+    const remember = (it: Item) => {
+      if (!eraseUndo.current.has(it.id)) eraseUndo.current.set(it.id, it);
+    };
+    for (const id of ids) {
+      const it = doc.items[id];
+      if (it.kind === 'stroke' && !settings.eraserWhole) {
+        const pieces = eraseStrokePart(it, centers, eraserR, aspect);
+        if (!pieces) continue;
+        for (const p of pieces) {
+          remember({ ...p, deleted: true });
+          changes.push({ ...p, updatedAt: now, device: deviceId() });
+        }
+      }
+      remember(it);
+      changes.push({ ...it, deleted: true, updatedAt: now, device: deviceId() } as Item);
+    }
+    if (changes.length) apply(changes);
+  };
+  const endErase = () => {
+    lastErase.current = null;
+    if (eraseUndo.current.size) onUndoStack([...eraseUndo.current.values()]);
+    eraseUndo.current = new Map();
+  };
+  const eraserEl = useRef<SVGCircleElement>(null);
+  const showEraser = (pt: Pt | null) => {
+    const c = eraserEl.current;
+    if (!c) return;
+    c.style.display = pt ? '' : 'none';
+    if (pt) {
+      c.setAttribute('cx', String(pt[0] * UNITS));
+      c.setAttribute('cy', String(pt[1] * UNITS * aspect));
+      c.setAttribute('r', String(eraserR * UNITS));
+    }
   };
 
   const drawing = interactive && settings.tool !== 'hand';
@@ -453,7 +504,12 @@ function PageImpl(props: PageProps) {
     }
     const pt = toPt(e);
     const tool = settings.tool;
-    if (tool === 'eraser') return eraseAt(pt);
+    if (tool === 'eraser') {
+      lastErase.current = null;
+      eraseUndo.current = new Map();
+      showEraser(pt);
+      return eraseAlong([[pt[0], pt[1]]]);
+    }
     if (tool === 'note') return;
     if (tool === 'lasso') {
       if (bounds && pt[0] >= bounds.l && pt[0] <= bounds.r && pt[1] >= bounds.t && pt[1] <= bounds.b) {
@@ -501,13 +557,14 @@ function PageImpl(props: PageProps) {
 
   const onMove = (e: React.PointerEvent) => {
     if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) > 6) cancelHold();
+    if (drawing && settings.tool === 'eraser' && !(e.pointerType === 'touch' && penOnly)) showEraser(toPt(e));
     if (!drawing || e.buttons === 0 || holdFired.current) return;
     if (e.pointerType === 'touch' && penOnly) return;
     const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
     const evs = events.length ? events : [e.nativeEvent];
     const tool = settings.tool;
     if (tool === 'eraser') {
-      for (const ev of evs) eraseAt(toPt(ev));
+      eraseAlong(evs.map((ev) => toPt(ev)).map(([x, y]) => [x, y] as [number, number]));
       return;
     }
     const pt = toPt(e);
@@ -566,6 +623,10 @@ function PageImpl(props: PageProps) {
       return;
     }
     if (e.pointerType === 'touch' && penOnly) return;
+    if (settings.tool === 'eraser') {
+      endErase();
+      if (e.pointerType !== 'mouse') showEraser(null);
+    }
     if (holdFired.current) return;
     const tool = settings.tool;
     if (tool === 'note' && drawing) {
@@ -697,14 +758,17 @@ function PageImpl(props: PageProps) {
         preserveAspectRatio="none"
         style={{
           touchAction: drawing ? (penOnly || settings.tool === 'sign' ? 'pan-x pan-y' : 'none') : 'auto',
-          cursor: !drawing ? 'default' : settings.tool === 'lasso' ? (drag ? 'grabbing' : 'default') : 'crosshair',
+          cursor: !drawing ? 'default' : settings.tool === 'lasso' ? (drag ? 'grabbing' : 'default') : settings.tool === 'eraser' ? 'none' : 'crosshair',
           pointerEvents: interactive ? 'auto' : 'none',
         }}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
+        onPointerLeave={() => showEraser(null)}
         onPointerCancel={() => {
           cancelHold();
+          endErase();
+          showEraser(null);
           signTap.current = null;
           live.current = null;
           liveShape.current = null;
@@ -730,6 +794,7 @@ function PageImpl(props: PageProps) {
         <path ref={livePath} strokeLinecap="round" strokeLinejoin="round" />
         <path ref={liveShapeEl} fill="none" strokeLinecap="round" strokeLinejoin="round" />
         <polygon ref={lassoEl} className="lasso" />
+        <circle ref={eraserEl} className="eraser-cursor" vectorEffect="non-scaling-stroke" style={{ display: 'none' }} />
         {bounds && (
           <rect
             className="selection-box"

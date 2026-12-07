@@ -27,6 +27,12 @@ const WIDTHS: [number, string][] = [
   [0.005, 'Bold'],
 ];
 
+const ERASER_SIZES: [number, string][] = [
+  [0.006, 'Small eraser'],
+  [0.014, 'Medium eraser'],
+  [0.03, 'Large eraser'],
+];
+
 const STATUS: Record<SyncStatus, [string, IconName]> = {
   loading: ['Loading', 'cloud'],
   synced: ['Synced', 'cloud'],
@@ -355,6 +361,34 @@ export default function Reader({
   const colored = inking || settings.tool === 'shape';
   const [statusText, statusIcon] = STATUS[status];
 
+  const eraserSize = settings.eraserSize ?? ERASER_SIZES[1][0];
+  const eraserControls = () => (
+    <>
+      <div className="seg">
+        {ERASER_SIZES.map(([w, label], i) => (
+          <button
+            key={w}
+            className={'icon-btn' + (eraserSize === w ? ' active' : '')}
+            onClick={() => setSettings((s) => ({ ...s, eraserSize: w }))}
+            title={label}
+            aria-label={label}
+          >
+            <span className="ring" style={{ width: 6 + i * 6, height: 6 + i * 6 }} />
+          </button>
+        ))}
+      </div>
+      <button
+        className={'chip' + (settings.eraserWhole ? ' on' : '')}
+        onClick={() => setSettings((s) => ({ ...s, eraserWhole: !s.eraserWhole }))}
+        title={settings.eraserWhole ? 'Erases whole strokes' : 'Erases only the part you rub over'}
+        aria-label="Eraser mode"
+        aria-pressed={!!settings.eraserWhole}
+      >
+        {settings.eraserWhole ? 'Whole stroke' : 'Partial'}
+      </button>
+    </>
+  );
+
   const toolButtons = (onPick?: () => void) =>
     TOOLS.map(([t, icon, label]) => (
       <button
@@ -429,6 +463,12 @@ export default function Reader({
                   </button>
                 ))}
               </div>
+            </>
+          )}
+          {settings.tool === 'eraser' && (
+            <>
+              <div className="sep" />
+              {eraserControls()}
             </>
           )}
           {settings.tool === 'shape' && (
@@ -672,6 +712,7 @@ export default function Reader({
           >
             <div className="seg">{toolButtons(() => undefined)}</div>
             {colored && <div className="seg swatches">{swatches(() => setPalette(null))}</div>}
+            {settings.tool === 'eraser' && eraserControls()}
             {settings.tool === 'pen' && (
               <button
                 className={'chip' + (settings.pressure ? ' on' : '')}

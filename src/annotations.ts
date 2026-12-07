@@ -333,3 +333,43 @@ export function pointInPolygon(x: number, y: number, poly: [number, number][]): 
   }
   return inside;
 }
+
+/**
+ * Cuts the parts of a stroke that lie under the eraser (circles of radius `r` at `centers`).
+ * Returns null if the stroke is untouched, otherwise the remaining pieces (possibly none).
+ */
+export function eraseStrokePart(s: Stroke, centers: [number, number][], r: number, aspect: number): Stroke[] | null {
+  const rr = r + s.width / 2;
+  const near = (x: number, y: number, pad: number) => centers.some(([cx, cy]) => Math.hypot(cx - x, (cy - y) * aspect) <= rr + pad);
+  // Add points where the stroke passes near the eraser, so the cut is close to the eraser's edge.
+  const pts: Pt[] = [];
+  const src = s.points;
+  for (let i = 0; i < src.length; i++) {
+    const b = src[i];
+    if (i > 0) {
+      const a = src[i - 1];
+      const len = Math.hypot(b[0] - a[0], (b[1] - a[1]) * aspect);
+      const close = centers.some(([cx, cy]) => segDist(cx, cy * aspect, a[0], a[1] * aspect, b[0], b[1] * aspect) <= rr * 1.5);
+      if (close && len > rr / 3) {
+        const n = Math.min(60, Math.ceil(len / (rr / 3)));
+        for (let k = 1; k < n; k++) {
+          const t = k / n;
+          pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, (a[2] ?? 0.5) + ((b[2] ?? 0.5) - (a[2] ?? 0.5)) * t]);
+        }
+      }
+    }
+    pts.push(b);
+  }
+  const keep = pts.map(([x, y]) => !near(x, y, 0));
+  if (keep.every(Boolean)) return null;
+  const pieces: Stroke[] = [];
+  let cur: Pt[] = [];
+  const flush = () => {
+    if (cur.length >= 2)
+      pieces.push({ ...s, id: newId(), points: cur.map(([x, y, p]) => [Math.round(x * 1e4) / 1e4, Math.round(y * 1e4) / 1e4, p]) });
+    cur = [];
+  };
+  pts.forEach((p, i) => (keep[i] ? cur.push(p) : flush()));
+  flush();
+  return pieces;
+}

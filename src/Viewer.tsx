@@ -16,6 +16,8 @@ export interface PenSettings {
   showSources?: boolean; // label each annotation with the device that made it
   pressure?: boolean; // Apple Pencil pressure changes line width (off = constant width)
   shape?: ShapeKind;
+  eraserSize?: number; // eraser radius, fraction of page width
+  eraserWhole?: boolean; // true: erase whole strokes; false (default): only the part rubbed over
 }
 
 export type ViewMode = 'single' | 'continuous' | 'two' | 'grid';
