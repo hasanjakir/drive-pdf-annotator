@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { clientIdConfigured, consumeRedirect, getToken, hasSignedInBefore, signIn, signOut } from './auth';
 import type { DriveItem } from './drive';
-import { AuthError, FOLDER_MIME, download, getMeta, listFolder } from './drive';
+import { AuthError, FOLDER_MIME, download, getMeta, listComputers, listFolder, searchPdfs } from './drive';
 import type { Item, Tool } from './annotations';
 import { deviceId } from './annotations';
 import { useAnnotationSync } from './useAnnotationSync';
@@ -17,6 +17,7 @@ interface Crumb {
   name: string;
 }
 
+const COMPUTERS = '__computers';
 const COLORS = ['#111111', '#d92b2b', '#1f5fd6', '#1a8a3a', '#f2c200', '#ff7ab8'];
 const HL_COLORS = ['#ffe14d', '#7dff7a', '#7ad7ff', '#ff9ad5'];
 
@@ -111,12 +112,37 @@ function Main({ onError, onSignOut }: { onError: (e: unknown) => void; onSignOut
 function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => void; onError: (e: unknown) => void; onSignOut: () => void }) {
   const [path, setPath] = useState<Crumb[]>(() => loadJSON('homePath', [{ id: 'root', name: 'My Drive' }]));
   const [items, setItems] = useState<DriveItem[] | null>(null);
+  const [search, setSearch] = useState('');
+  const [results, setResults] = useState<DriveItem[] | null>(null);
   const current = path[path.length - 1];
 
   useEffect(() => {
     setItems(null);
-    listFolder(current.id).then(setItems, onError);
+    if (current.id === COMPUTERS) listComputers().then(setItems, onError);
+    else listFolder(current.id).then(setItems, onError);
   }, [current.id, onError]);
+
+  useEffect(() => {
+    const text = search.trim();
+    if (!text) {
+      setResults(null);
+      return;
+    }
+    let stale = false;
+    const t = window.setTimeout(() => {
+      searchPdfs(text).then((r) => !stale && setResults(r), onError);
+    }, 350);
+    return () => {
+      stale = true;
+      window.clearTimeout(t);
+    };
+  }, [search, onError]);
+
+  const goTo = (crumbs: Crumb[]) => {
+    setSearch('');
+    setPath(crumbs);
+  };
+  const shown = results ?? items;
 
   const home = loadJSON<Crumb[]>('homePath', []);
   const isHome = home.length > 0 && home[home.length - 1].id === current.id;
@@ -128,13 +154,20 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
           {path.map((c, i) => (
             <span key={c.id}>
               {i > 0 && ' / '}
-              <button className="link" onClick={() => setPath(path.slice(0, i + 1))}>
+              <button className="link" onClick={() => goTo(path.slice(0, i + 1))}>
                 {c.name}
               </button>
             </span>
           ))}
         </div>
         <div className="spacer" />
+        <input
+          className="search"
+          type="search"
+          placeholder="Search all PDFs"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
         <button onClick={() => {
             localStorage.setItem('homePath', JSON.stringify(path));
             setPath([...path]);
@@ -143,13 +176,24 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
         </button>
         <button onClick={onSignOut}>Sign out</button>
       </header>
-      {!items && <div className="center">Loading…</div>}
-      {items && items.length === 0 && <div className="center muted">No folders or PDFs here.</div>}
+      {!shown && <div className="center">{current.id === COMPUTERS && !search ? 'Finding your computers…' : 'Loading…'}</div>}
+      {shown && shown.length === 0 && (
+        <div className="center muted">{results ? 'No PDFs match your search.' : 'No folders or PDFs here.'}</div>
+      )}
       <ul className="files">
-        {items?.map((f) => (
+        {!results && current.id === 'root' && path.length === 1 && (
+          <li>
+            <button onClick={() => goTo([{ id: COMPUTERS, name: 'Computers' }])}>
+              <span className="icon">💻</span>
+              <span className="name">Computers</span>
+              <span className="muted">Folders synced from your PCs</span>
+            </button>
+          </li>
+        )}
+        {shown?.map((f) => (
           <li key={f.id}>
             <button
-              onClick={() => (f.mimeType === FOLDER_MIME ? setPath([...path, { id: f.id, name: f.name }]) : onOpen(f))}
+              onClick={() => (f.mimeType === FOLDER_MIME ? goTo([...path, { id: f.id, name: f.name }]) : onOpen(f))}
             >
               <span className="icon">{f.mimeType === FOLDER_MIME ? '📁' : '📄'}</span>
               <span className="name">{f.name}</span>

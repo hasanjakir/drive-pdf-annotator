@@ -43,3 +43,4 @@ button.link { border: 0; background: none; padding: 2px; color: #1f5fd6; min-hei
   box-shadow: 0 1px 3px rgba(0,0,0,.2);
 }
 .page-num { position: absolute; right: 6px; bottom: 4px; font-size: 11px; color: #999; pointer-events: none; }
+.search { padding: 6px 10px; border-radius: 8px; border: 1px solid #c9c9d1; min-height: 36px; font: inherit; width: 200px; -webkit-user-select: text; user-select: text; }

@@ -77,11 +77,80 @@ export async function findSidecar(pdfId: string): Promise<DriveItem | null> {
   return data.files[0] ?? null;
 }
 
+/** PDFs whose name contains `text`, or recently viewed PDFs when `text` is empty. Searches all of Drive, including Computers. */
+export async function searchPdfs(text: string): Promise<DriveItem[]> {
+  const params = new URLSearchParams({
+    q: `mimeType = 'application/pdf' and trashed = false` + (text ? ` and name contains '${q(text)}'` : ''),
+    fields: 'files(id, name, mimeType, modifiedTime)',
+    pageSize: '50',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+  if (!text) params.set('orderBy', 'viewedByMeTime desc');
+  return (await (await api(`${API}/files?${params}`)).json()).files;
+}
+
+/**
+ * Top-level folders of the "Computers" section (Drive for desktop backups).
+ * The API has no direct listing for them; they are the folders you own that have no parent.
+ */
+export async function listComputers(): Promise<DriveItem[]> {
+  const roots: DriveItem[] = [];
+  let pageToken: string | undefined;
+  let pages = 0;
+  do {
+    const params = new URLSearchParams({
+      q: `mimeType = '${FOLDER_MIME}' and 'me' in owners and trashed = false`,
+      fields: 'nextPageToken, files(id, name, mimeType, parents)',
+      pageSize: '1000',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
+    const data = await (await api(`${API}/files?${params}`)).json();
+    roots.push(...(data.files as DriveItem[]).filter((f) => !f.parents || f.parents.length === 0));
+    pageToken = data.nextPageToken;
+  } while (pageToken && ++pages < 30);
+  return roots.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+let fallbackFolder: Promise<string> | null = null;
+/** Folder in My Drive used for sidecars when the PDF's own folder doesn't accept new files. */
+function annotationsFolder(): Promise<string> {
+  fallbackFolder ??= (async () => {
+    const name = 'PDF Annotator annotations';
+    const params = new URLSearchParams({
+      q: `name = '${name}' and mimeType = '${FOLDER_MIME}' and 'root' in parents and trashed = false`,
+      fields: 'files(id)',
+    });
+    const found = (await (await api(`${API}/files?${params}`)).json()).files[0];
+    if (found) return found.id as string;
+    const res = await api(`${API}/files?fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: ['root'] }),
+    });
+    return (await res.json()).id as string;
+  })().catch((e) => {
+    fallbackFolder = null;
+    throw e;
+  });
+  return fallbackFolder;
+}
+
 export async function createSidecar(pdf: DriveItem, body: string): Promise<DriveItem> {
+  try {
+    return await createSidecarIn(pdf, pdf.parents, body);
+  } catch (e) {
+    if (e instanceof AuthError) throw e;
+    // e.g. no write access to the PDF's folder: keep annotations in My Drive instead.
+    return createSidecarIn(pdf, [await annotationsFolder()], body);
+  }
+}
+
+async function createSidecarIn(pdf: DriveItem, parents: string[] | undefined, body: string): Promise<DriveItem> {
   const metadata = {
     name: `${pdf.name}.annotations.json`,
     mimeType: SIDECAR_MIME,
-    parents: pdf.parents,
+    parents,
     appProperties: { annotatesPdf: pdf.id },
   };
   const boundary = 'b' + Math.random().toString(36).slice(2);

@@ -56,7 +56,7 @@ Alternatives with free private-repo hosting: Cloudflare Pages or Netlify
 - **Windows**: open the URL in Edge or Chrome → install icon in the address bar → Install.
 - **iPad**: open the URL in Safari → Share → **Add to Home Screen**.
 
-Sign in once on each device, browse to your PDF folder and tap **☆ Set as home folder**.
+Sign in once on each device, browse to your PDF folder (files synced from a PC are under **💻 Computers**, or use the search box) and tap **☆ Set as home folder**.
 
 ## Local development
 
