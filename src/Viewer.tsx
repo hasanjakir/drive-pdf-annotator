@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import * as pdfjs from 'pdfjs-dist';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+// Legacy build: works on older Safari / iPadOS versions too.
+import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
+import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { AnnotationDoc, Item, Note, Pt, Stroke, Tool } from './annotations';
 import { deviceId, drawStroke, hitTest, itemsForPage, newId } from './annotations';
 
@@ -39,6 +40,7 @@ export default function Viewer({ bytes, doc, apply, settings, zoom, onUndoStack 
     let loaded: pdfjs.PDFDocumentProxy | null = null;
     // pdf.js takes ownership of the buffer it is given, so pass a copy.
     const task = pdfjs.getDocument({ data: new Uint8Array(bytes.slice(0)) });
+    const timeout = window.setTimeout(() => !cancelled && !loaded && setError('Timed out opening the PDF (the PDF engine did not start).'), 30000);
     task.promise
       .then(async (p) => {
         loaded = p;
@@ -55,6 +57,7 @@ export default function Viewer({ bytes, doc, apply, settings, zoom, onUndoStack 
       .catch((e) => !cancelled && setError(String(e)));
     return () => {
       cancelled = true;
+      window.clearTimeout(timeout);
       void task.destroy();
       void loaded?.cleanup();
     };
@@ -113,6 +116,7 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
   const [visible, setVisible] = useState(false);
   const cssHeight = cssWidth * aspect;
   const dpr = window.devicePixelRatio || 1;
+  const inkScale = Math.min(dpr, Math.sqrt(12_000_000 / (cssWidth * cssWidth * aspect)));
 
   // Only render pages near the viewport.
   useEffect(() => {
@@ -127,13 +131,21 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
   }, [scroller]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      // Release canvas memory for pages far off screen; iPad Safari has a low total canvas limit.
+      if (pdfCanvas.current) pdfCanvas.current.width = pdfCanvas.current.height = 0;
+      return;
+    }
     let task: pdfjs.RenderTask | null = null;
     let cancelled = false;
     pdf.getPage(pageNum).then((page) => {
       if (cancelled || !pdfCanvas.current) return;
       const base = page.getViewport({ scale: 1 });
-      const vp = page.getViewport({ scale: (cssWidth / base.width) * dpr });
+      let scale = (cssWidth / base.width) * dpr;
+      // iOS Safari refuses canvases above ~16.7M pixels; stay well under.
+      const maxPixels = 12_000_000;
+      if (base.width * base.height * scale * scale > maxPixels) scale = Math.sqrt(maxPixels / (base.width * base.height));
+      const vp = page.getViewport({ scale });
       const c = pdfCanvas.current;
       c.width = Math.floor(vp.width);
       c.height = Math.floor(vp.height);
@@ -151,7 +163,7 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
     const c = inkCanvas.current;
     if (!c) return;
     const ctx = c.getContext('2d')!;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(inkScale, 0, 0, inkScale, 0, 0);
     ctx.clearRect(0, 0, cssWidth, cssHeight);
     for (const it of items) if (it.kind === 'stroke') drawStroke(ctx, it, cssWidth, cssHeight);
     if (extra) drawStroke(ctx, extra, cssWidth, cssHeight);
@@ -159,8 +171,12 @@ function Page({ pdf, pageNum, cssWidth, aspect, items, doc, apply, settings, scr
   useEffect(() => {
     const c = inkCanvas.current;
     if (!c) return;
-    c.width = Math.floor(cssWidth * dpr);
-    c.height = Math.floor(cssHeight * dpr);
+    if (!visible) {
+      c.width = c.height = 0;
+      return;
+    }
+    c.width = Math.floor(cssWidth * inkScale);
+    c.height = Math.floor(cssHeight * inkScale);
     redraw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, cssWidth, cssHeight, visible]);
