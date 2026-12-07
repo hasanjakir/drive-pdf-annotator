@@ -161,6 +161,12 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
           ))}
         </div>
         <div className="spacer" />
+        <button onClick={() => goTo([{ id: 'root', name: 'My Drive' }])} disabled={current.id === 'root'}>
+          🗂️ My Drive
+        </button>
+        <button onClick={() => goTo([{ id: COMPUTERS, name: 'Computers' }])} disabled={current.id === COMPUTERS}>
+          💻 Computers
+        </button>
         <input
           className="search"
           type="search"
@@ -181,15 +187,6 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
         <div className="center muted">{results ? 'No PDFs match your search.' : 'No folders or PDFs here.'}</div>
       )}
       <ul className="files">
-        {!results && current.id === 'root' && path.length === 1 && (
-          <li>
-            <button onClick={() => goTo([{ id: COMPUTERS, name: 'Computers' }])}>
-              <span className="icon">💻</span>
-              <span className="name">Computers</span>
-              <span className="muted">Folders synced from your PCs</span>
-            </button>
-          </li>
-        )}
         {shown?.map((f) => (
           <li key={f.id}>
             <button
