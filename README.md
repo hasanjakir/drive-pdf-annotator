@@ -7,6 +7,9 @@ with annotations synced between devices within a few seconds.
 - Pen (pressure-sensitive with Apple Pencil), highlighter that snaps to the text under it, eraser, text notes, undo/redo.
 - Hold the Apple Pencil still on the page (~0.5 s) or right-click to open a tool palette at that spot.
   (Safari doesn't expose Pencil squeeze or double-tap to web apps.)
+- Smooth zoom (Ctrl + scroll wheel, trackpad pinch, iPad pinch, Ctrl +/−/0) that stays sharp at any zoom:
+  pages render a capped whole-page bitmap plus a high-res bitmap of just the visible area; ink is vector (SVG).
+- View modes: single page, continuous, two pages, page grid.
 - "Pencil only" mode: fingers scroll, only the Pencil/stylus draws (palm rejection).
 - Your PDFs are never modified. Annotations live in a small sidecar file next to each PDF
   (`<name>.pdf.annotations.json`), so they never conflict with the PDF itself.

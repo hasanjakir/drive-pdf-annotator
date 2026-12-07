@@ -1,0 +1,378 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DriveItem } from './drive';
+import { AuthError, download } from './drive';
+import type { Item, Tool } from './annotations';
+import { deviceId } from './annotations';
+import { useAnnotationSync } from './useAnnotationSync';
+import type { SyncStatus } from './useAnnotationSync';
+import Viewer, { clampZoom } from './Viewer';
+import type { PenSettings, ViewMode } from './Viewer';
+import { exportAnnotated } from './exportPdf';
+import { Icon } from './icons';
+import type { IconName } from './icons';
+
+const COLORS = ['#1b1b1f', '#e03131', '#1971c2', '#2f9e44', '#f08c00', '#ae3ec9'];
+const HL_COLORS = ['#ffe066', '#8ce99a', '#74c0fc', '#faa2c1'];
+const WIDTHS: [number, string][] = [
+  [0.0012, 'Fine'],
+  [0.0025, 'Medium'],
+  [0.005, 'Bold'],
+];
+
+const STATUS: Record<SyncStatus, [string, IconName]> = {
+  loading: ['Loading', 'cloud'],
+  synced: ['Synced', 'cloud'],
+  pending: ['Saving…', 'cloud'],
+  saving: ['Saving…', 'cloud'],
+  offline: ['Offline', 'cloudOff'],
+  auth: ['Sign-in needed', 'cloudOff'],
+};
+
+const TOOLS: [Tool, IconName, string][] = [
+  ['hand', 'hand', 'Read / scroll (H)'],
+  ['pen', 'pen', 'Pen (P)'],
+  ['highlighter', 'highlighter', 'Highlighter (L)'],
+  ['eraser', 'eraser', 'Eraser (E)'],
+  ['note', 'note', 'Text note (N)'],
+];
+
+const MODES: [ViewMode, IconName, string][] = [
+  ['single', 'single', 'Single page'],
+  ['continuous', 'continuous', 'Continuous scroll'],
+  ['two', 'two', 'Two pages'],
+  ['grid', 'grid', 'Page grid'],
+];
+
+function loadJSON<T>(key: string, fallback: T): T {
+  try {
+    const v = localStorage.getItem(key);
+    return v ? { ...fallback, ...(JSON.parse(v) as T) } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onClose: () => void; onError: (e: unknown) => void }) {
+  const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
+  const { doc, status, apply } = useAnnotationSync(pdf);
+  const [settings, setSettings] = useState<PenSettings>(() =>
+    loadJSON('pen', { tool: 'pen', color: COLORS[0], width: 0.0025, penOnly: false, snapText: true } as PenSettings),
+  );
+  const [mode, setMode] = useState<ViewMode>(() => (localStorage.getItem('viewMode') as ViewMode) || 'continuous');
+  const [zoom, setZoomState] = useState(1);
+  const [page, setPage] = useState(1);
+  const [pageCount, setPageCount] = useState(0);
+  const [jump, setJump] = useState(0);
+  const [paletteAt, setPalette] = useState<{ x: number; y: number } | null>(null);
+
+  const undoRef = useRef<Item[][]>([]);
+  const redoRef = useRef<Item[][]>([]);
+  const [, setTick] = useState(0);
+  const bump = () => setTick((t) => t + 1);
+
+  useEffect(() => localStorage.setItem('pen', JSON.stringify(settings)), [settings]);
+  useEffect(() => localStorage.setItem('viewMode', mode), [mode]);
+
+  useEffect(() => {
+    setBytes(null);
+    download(pdf.id).then(setBytes, onError);
+  }, [pdf.id, onError]);
+
+  useEffect(() => {
+    if (status === 'auth') onError(new AuthError('expired'));
+  }, [status, onError]);
+
+  const setZoom = useCallback((z: number) => setZoomState(clampZoom(z)), []);
+  const goTo = useCallback(
+    (p: number) => {
+      if (!pageCount) return;
+      setPage(Math.min(pageCount, Math.max(1, p)));
+      setJump((j) => j + 1);
+    },
+    [pageCount],
+  );
+  const changeMode = useCallback((m: ViewMode) => {
+    setMode(m);
+    setZoomState(1);
+    setJump((j) => j + 1);
+  }, []);
+
+  const pushUndo = useCallback((items: Item[]) => {
+    undoRef.current = [...undoRef.current.slice(-199), items];
+    redoRef.current = [];
+    bump();
+  }, []);
+
+  const step = useCallback(
+    (from: React.RefObject<Item[][]>, to: React.RefObject<Item[][]>) => {
+      const last = from.current.pop();
+      if (!last || !doc) return;
+      to.current.push(last.map((it) => doc.items[it.id] ?? { ...it, deleted: true }));
+      apply(last.map((it) => ({ ...it, updatedAt: Date.now(), device: deviceId() })));
+      bump();
+    },
+    [doc, apply],
+  );
+  const doUndo = useCallback(() => step(undoRef, redoRef), [step]);
+  const doRedo = useCallback(() => step(redoRef, undoRef), [step]);
+
+  const setTool = useCallback(
+    (tool: Tool) =>
+      setSettings((s) => ({
+        ...s,
+        tool,
+        color:
+          tool === 'highlighter' && !HL_COLORS.includes(s.color)
+            ? HL_COLORS[0]
+            : tool === 'pen' && !COLORS.includes(s.color)
+              ? COLORS[0]
+              : s.color,
+      })),
+    [],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (mod && ((k === 'z' && e.shiftKey) || k === 'y')) {
+        e.preventDefault();
+        doRedo();
+      } else if (mod && k === 'z') {
+        e.preventDefault();
+        doUndo();
+      } else if (mod && (k === '=' || k === '+')) {
+        e.preventDefault();
+        setZoom(zoom * 1.25);
+      } else if (mod && k === '-') {
+        e.preventDefault();
+        setZoom(zoom / 1.25);
+      } else if (mod && k === '0') {
+        e.preventDefault();
+        setZoom(1);
+      } else if (!mod && mode === 'single' && (k === 'arrowright' || k === 'pagedown')) {
+        goTo(page + 1);
+      } else if (!mod && mode === 'single' && (k === 'arrowleft' || k === 'pageup')) {
+        goTo(page - 1);
+      } else if (!mod && !e.altKey) {
+        const t = ({ h: 'hand', p: 'pen', l: 'highlighter', e: 'eraser', n: 'note' } as Record<string, Tool>)[k];
+        if (t) setTool(t);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [doUndo, doRedo, zoom, setZoom, mode, page, goTo, setTool]);
+
+  const onExport = async () => {
+    if (!bytes || !doc) return;
+    try {
+      const out = await exportAnnotated(bytes, doc);
+      const blob = new Blob([out as BlobPart], { type: 'application/pdf' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = pdf.name.replace(/\.pdf$/i, '') + ' (annotated).pdf';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    } catch (e) {
+      onError(e);
+    }
+  };
+
+  const palette = settings.tool === 'highlighter' ? HL_COLORS : COLORS;
+  const inking = settings.tool === 'pen' || settings.tool === 'highlighter';
+  const [statusText, statusIcon] = STATUS[status];
+
+  const toolButtons = (onPick?: () => void) =>
+    TOOLS.map(([t, icon, label]) => (
+      <button
+        key={t}
+        className={'icon-btn' + (settings.tool === t ? ' active' : '')}
+        onClick={() => {
+          setTool(t);
+          onPick?.();
+        }}
+        title={label}
+        aria-label={label}
+      >
+        <Icon name={icon} />
+      </button>
+    ));
+
+  const swatches = (onPick?: () => void) =>
+    palette.map((c) => (
+      <button
+        key={c}
+        className={'swatch' + (settings.color === c ? ' active' : '')}
+        style={{ ['--c' as string]: c }}
+        onClick={() => {
+          setSettings((s) => ({ ...s, color: c }));
+          onPick?.();
+        }}
+        title={c}
+        aria-label={'Color ' + c}
+      />
+    ));
+
+  return (
+    <div className="reader">
+      <header className="topbar">
+        <button className="icon-btn" onClick={onClose} title="Back to files" aria-label="Back to files">
+          <Icon name="back" />
+        </button>
+        <div className="doc-title">
+          <span className="name">{pdf.name.replace(/\.pdf$/i, '')}</span>
+          <span className={'sync ' + status}>
+            <Icon name={statusIcon} size={14} />
+            {statusText}
+          </span>
+        </div>
+
+        <div className="toolbar">
+          <div className="seg">{toolButtons()}</div>
+          {inking && (
+            <>
+              <div className="sep" />
+              <div className="seg swatches">{swatches()}</div>
+              <div className="seg">
+                {WIDTHS.map(([w, label], i) => (
+                  <button
+                    key={w}
+                    className={'icon-btn' + (settings.width === w ? ' active' : '')}
+                    onClick={() => setSettings((s) => ({ ...s, width: w }))}
+                    title={label}
+                    aria-label={label}
+                  >
+                    <span className="dot" style={{ width: 4 + i * 4, height: 4 + i * 4 }} />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          {settings.tool === 'highlighter' && (
+            <button
+              className={'icon-btn' + (settings.snapText !== false ? ' active' : '')}
+              onClick={() => setSettings((s) => ({ ...s, snapText: s.snapText === false }))}
+              title="Snap highlights to text"
+              aria-label="Snap highlights to text"
+            >
+              <Icon name="magnet" />
+            </button>
+          )}
+          <div className="sep" />
+          <button
+            className={'icon-btn' + (settings.penOnly ? ' active' : '')}
+            onClick={() => setSettings((s) => ({ ...s, penOnly: !s.penOnly }))}
+            title="Pencil only: fingers scroll, only the Pencil draws"
+            aria-label="Pencil only"
+          >
+            <Icon name="pencilOnly" />
+          </button>
+          <button className="icon-btn" onClick={doUndo} disabled={!undoRef.current.length} title="Undo (Ctrl+Z)" aria-label="Undo">
+            <Icon name="undo" />
+          </button>
+          <button className="icon-btn" onClick={doRedo} disabled={!redoRef.current.length} title="Redo (Ctrl+Y)" aria-label="Redo">
+            <Icon name="redo" />
+          </button>
+        </div>
+
+        <button className="btn" onClick={onExport} disabled={!bytes || !doc} title="Download a PDF with annotations baked in">
+          <Icon name="download" size={18} />
+          <span className="label">Export</span>
+        </button>
+      </header>
+
+      <main className="stage">
+        {bytes && doc ? (
+          <Viewer
+            bytes={bytes}
+            doc={doc}
+            apply={apply}
+            settings={settings}
+            zoom={zoom}
+            setZoom={setZoom}
+            mode={mode}
+            setMode={changeMode}
+            page={page}
+            setPage={setPage}
+            jump={jump}
+            onPageCount={setPageCount}
+            onUndoStack={pushUndo}
+            onPalette={(x, y) => setPalette({ x, y })}
+          />
+        ) : (
+          <div className="center muted">
+            <div className="spinner" />
+            Downloading PDF…
+          </div>
+        )}
+
+        {pageCount > 0 && (
+          <div className="floating pager">
+            <button className="icon-btn" onClick={() => goTo(page - 1)} disabled={page <= 1} aria-label="Previous page">
+              <Icon name="back" size={18} />
+            </button>
+            <input
+              key={page}
+              className="page-input"
+              defaultValue={page}
+              inputMode="numeric"
+              onKeyDown={(e) => e.key === 'Enter' && goTo(Number((e.target as HTMLInputElement).value) || page)}
+              onBlur={(e) => (e.target.value = String(page))}
+              aria-label="Page number"
+            />
+            <span className="muted">/ {pageCount}</span>
+            <button className="icon-btn" onClick={() => goTo(page + 1)} disabled={page >= pageCount} aria-label="Next page">
+              <Icon name="next" size={18} />
+            </button>
+          </div>
+        )}
+
+        <div className="floating viewbar">
+          <div className="seg">
+            {MODES.map(([m, icon, label]) => (
+              <button key={m} className={'icon-btn' + (mode === m ? ' active' : '')} onClick={() => changeMode(m)} title={label} aria-label={label}>
+                <Icon name={icon} size={18} />
+              </button>
+            ))}
+          </div>
+          <div className="sep" />
+          <button className="icon-btn" onClick={() => setZoom(zoom / 1.25)} title="Zoom out (Ctrl −)" aria-label="Zoom out">
+            <Icon name="zoomOut" size={18} />
+          </button>
+          <span className="zoom-label">{Math.round(zoom * 100)}%</span>
+          <button className="icon-btn" onClick={() => setZoom(zoom * 1.25)} title="Zoom in (Ctrl +)" aria-label="Zoom in">
+            <Icon name="zoomIn" size={18} />
+          </button>
+          <button className="icon-btn" onClick={() => setZoom(1)} disabled={zoom === 1} title="Reset zoom (Ctrl 0)" aria-label="Reset zoom">
+            <Icon name="fit" size={18} />
+          </button>
+        </div>
+      </main>
+
+      {paletteAt && (
+        <div className="palette-backdrop" onPointerDown={() => setPalette(null)}>
+          <div
+            className="palette"
+            style={{
+              left: Math.min(Math.max(8, paletteAt.x - 140), window.innerWidth - 288),
+              top: paletteAt.y + 24 + 170 > window.innerHeight ? paletteAt.y - 190 : paletteAt.y + 24,
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="seg">{toolButtons(() => undefined)}</div>
+            {inking && <div className="seg swatches">{swatches(() => setPalette(null))}</div>}
+            <div className="seg">
+              <button className="btn" onClick={doUndo} disabled={!undoRef.current.length}>
+                <Icon name="undo" size={18} /> Undo
+              </button>
+              <button className="btn" onClick={doRedo} disabled={!redoRef.current.length}>
+                <Icon name="redo" size={18} /> Redo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

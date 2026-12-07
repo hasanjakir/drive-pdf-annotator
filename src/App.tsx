@@ -1,14 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { clientIdConfigured, consumeRedirect, getToken, hasSignedInBefore, signIn, signOut } from './auth';
 import type { DriveItem } from './drive';
-import { AuthError, FOLDER_MIME, download, getMeta, listComputers, listFolder, searchPdfs } from './drive';
-import type { Item, Tool } from './annotations';
-import { deviceId } from './annotations';
-import { useAnnotationSync } from './useAnnotationSync';
-import type { SyncStatus } from './useAnnotationSync';
-import Viewer from './Viewer';
-import type { PenSettings } from './Viewer';
-import { exportAnnotated } from './exportPdf';
+import { AuthError, FOLDER_MIME, getMeta, listComputers, listFolder, searchPdfs } from './drive';
+import Reader from './Reader';
+import { Icon } from './icons';
 
 const redirectError = consumeRedirect();
 
@@ -18,8 +13,6 @@ interface Crumb {
 }
 
 const COMPUTERS = '__computers';
-const COLORS = ['#111111', '#d92b2b', '#1f5fd6', '#1a8a3a', '#f2c200', '#ff7ab8'];
-const HL_COLORS = ['#ffe14d', '#7dff7a', '#7ad7ff', '#ff9ad5'];
 
 function loadJSON<T>(key: string, fallback: T): T {
   try {
@@ -57,13 +50,18 @@ export default function App() {
 
   if (!token) {
     return (
-      <div className="center card">
-        <h1>Drive PDF Annotator</h1>
-        <p>Read and annotate PDFs in your Google Drive. Annotations sync between your devices.</p>
-        <button className="primary" onClick={() => signIn(false)}>
-          Sign in with Google
-        </button>
-        {redirectError && <p className="muted">Sign-in didn't complete ({redirectError}). Try again.</p>}
+      <div className="center">
+        <div className="card welcome">
+          <div className="logo">
+            <Icon name="highlighter" size={30} />
+          </div>
+          <h1>PDF Annotator</h1>
+          <p className="muted">Read and annotate the PDFs in your Google Drive. Your notes sync between your laptop and iPad.</p>
+          <button className="btn primary big" onClick={() => signIn(false)}>
+            Sign in with Google
+          </button>
+          {redirectError && <p className="muted">Sign-in didn't complete ({redirectError}). Try again.</p>}
+        </div>
       </div>
     );
   }
@@ -73,7 +71,9 @@ export default function App() {
       {authExpired && (
         <div className="banner">
           Your Google session expired. Unsaved annotations are kept on this device.
-          <button onClick={() => signIn()}>Reconnect</button>
+          <button className="btn primary" onClick={() => signIn()}>
+            Reconnect
+          </button>
         </div>
       )}
       <Main
@@ -105,7 +105,13 @@ function Main({ onError, onSignOut }: { onError: (e: unknown) => void; onSignOut
   }, [openId, onError]);
 
   if (openId && open) return <Reader pdf={open} onClose={() => setOpenId(null)} onError={onError} />;
-  if (openId) return <div className="center">Loading…</div>;
+  if (openId)
+    return (
+      <div className="center muted">
+        <div className="spinner" />
+        Loading…
+      </div>
+    );
   return <Browser onOpen={(f) => setOpenId(f.id)} onError={onError} onSignOut={onSignOut} />;
 }
 
@@ -147,297 +153,88 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
   const home = loadJSON<Crumb[]>('homePath', []);
   const isHome = home.length > 0 && home[home.length - 1].id === current.id;
 
+  const isComputers = current.id === COMPUTERS;
   return (
     <div className="browser">
-      <header className="bar">
-        <div className="crumbs">
-          {path.map((c, i) => (
-            <span key={c.id}>
-              {i > 0 && ' / '}
-              <button className="link" onClick={() => goTo(path.slice(0, i + 1))}>
-                {c.name}
-              </button>
-            </span>
-          ))}
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="logo small">
+            <Icon name="highlighter" size={18} />
+          </span>
+          PDF Annotator
         </div>
-        <div className="spacer" />
-        <button onClick={() => goTo([{ id: 'root', name: 'My Drive' }])} disabled={current.id === 'root'}>
-          🗂️ My Drive
+        <button className={'nav' + (path[0]?.id === 'root' && !search ? ' active' : '')} onClick={() => goTo([{ id: 'root', name: 'My Drive' }])}>
+          <Icon name="drive" size={18} /> My Drive
         </button>
-        <button onClick={() => goTo([{ id: COMPUTERS, name: 'Computers' }])} disabled={current.id === COMPUTERS}>
-          💻 Computers
+        <button className={'nav' + (path[0]?.id === COMPUTERS && !search ? ' active' : '')} onClick={() => goTo([{ id: COMPUTERS, name: 'Computers' }])}>
+          <Icon name="monitor" size={18} /> Computers
         </button>
-        <input
-          className="search"
-          type="search"
-          placeholder="Search all PDFs"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <button onClick={() => {
-            localStorage.setItem('homePath', JSON.stringify(path));
-            setPath([...path]);
-          }} disabled={isHome}>
-          {isHome ? '★ Home folder' : '☆ Set as home folder'}
-        </button>
-        <button onClick={onSignOut}>Sign out</button>
-      </header>
-      {!shown && <div className="center">{current.id === COMPUTERS && !search ? 'Finding your computers…' : 'Loading…'}</div>}
-      {shown && shown.length === 0 && (
-        <div className="center muted">{results ? 'No PDFs match your search.' : 'No folders or PDFs here.'}</div>
-      )}
-      <ul className="files">
-        {shown?.map((f) => (
-          <li key={f.id}>
-            <button
-              onClick={() => (f.mimeType === FOLDER_MIME ? goTo([...path, { id: f.id, name: f.name }]) : onOpen(f))}
-            >
-              <span className="icon">{f.mimeType === FOLDER_MIME ? '📁' : '📄'}</span>
-              <span className="name">{f.name}</span>
-              {f.modifiedTime && <span className="muted">{new Date(f.modifiedTime).toLocaleDateString()}</span>}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-const STATUS_TEXT: Record<SyncStatus, string> = {
-  loading: 'Loading…',
-  synced: 'Synced',
-  pending: 'Unsaved…',
-  saving: 'Saving…',
-  offline: 'Offline, will retry',
-  auth: 'Sign-in needed',
-};
-
-function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onClose: () => void; onError: (e: unknown) => void }) {
-  const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
-  const { doc, status, apply } = useAnnotationSync(pdf);
-  const [settings, setSettings] = useState<PenSettings>(() =>
-    loadJSON('pen', { tool: 'pen', color: COLORS[0], width: 0.0025, penOnly: false }),
-  );
-  const [zoom, setZoom] = useState(1);
-  // Undo/redo stacks hold the previous versions of the items an action changed.
-  const undoRef = useRef<Item[][]>([]);
-  const redoRef = useRef<Item[][]>([]);
-  const [, setHistoryTick] = useState(0);
-  const bump = () => setHistoryTick((t) => t + 1);
-  const [paletteAt, setPalette] = useState<{ x: number; y: number } | null>(null);
-
-  useEffect(() => {
-    localStorage.setItem('pen', JSON.stringify(settings));
-  }, [settings]);
-
-  useEffect(() => {
-    setBytes(null);
-    download(pdf.id).then(setBytes, onError);
-  }, [pdf.id, onError]);
-
-  useEffect(() => {
-    if (status === 'auth') onError(new AuthError('expired'));
-  }, [status, onError]);
-
-  const pushUndo = useCallback((items: Item[]) => {
-    undoRef.current = [...undoRef.current.slice(-199), items];
-    redoRef.current = [];
-    bump();
-  }, []);
-
-  const step = useCallback(
-    (from: React.RefObject<Item[][]>, to: React.RefObject<Item[][]>) => {
-      const last = from.current.pop();
-      if (!last || !doc) return;
-      // Remember the current versions so the step can be reversed.
-      to.current.push(last.map((it) => doc.items[it.id] ?? { ...it, deleted: true }));
-      apply(last.map((it) => ({ ...it, updatedAt: Date.now(), device: deviceId() })));
-      bump();
-    },
-    [doc, apply],
-  );
-  const doUndo = useCallback(() => step(undoRef, redoRef), [step]);
-  const doRedo = useCallback(() => step(redoRef, undoRef), [step]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      const k = e.key.toLowerCase();
-      if ((k === 'z' && e.shiftKey) || k === 'y') {
-        e.preventDefault();
-        doRedo();
-      } else if (k === 'z') {
-        e.preventDefault();
-        doUndo();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [doUndo, doRedo]);
-
-  const setTool = (tool: Tool) =>
-    setSettings((s) => ({
-      ...s,
-      tool,
-      color:
-        tool === 'highlighter' && !HL_COLORS.includes(s.color)
-          ? HL_COLORS[0]
-          : tool === 'pen' && !COLORS.includes(s.color)
-            ? COLORS[0]
-            : s.color,
-    }));
-
-  const onExport = async () => {
-    if (!bytes || !doc) return;
-    try {
-      const out = await exportAnnotated(bytes, doc);
-      const blob = new Blob([out as BlobPart], { type: 'application/pdf' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = pdf.name.replace(/\.pdf$/i, '') + ' (annotated).pdf';
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-    } catch (e) {
-      onError(e);
-    }
-  };
-
-  const palette = settings.tool === 'highlighter' ? HL_COLORS : COLORS;
-  const tools: [Tool, string, string][] = [
-    ['hand', '✋', 'Scroll / read'],
-    ['pen', '✒️', 'Pen'],
-    ['highlighter', '🖍️', 'Highlighter'],
-    ['eraser', '🧽', 'Eraser'],
-    ['note', '📝', 'Text note'],
-  ];
-
-  return (
-    <div className="reader">
-      <header className="bar">
-        <button onClick={onClose} title="Back to files">
-          ←
-        </button>
-        <span className="title">{pdf.name}</span>
-        <div className="spacer" />
-        {tools.map(([t, icon, label]) => (
-          <button key={t} className={settings.tool === t ? 'active' : ''} onClick={() => setTool(t)} title={label}>
-            {icon}
+        {home.length > 0 && (
+          <button className={'nav' + (isHome && !search ? ' active' : '')} onClick={() => goTo(home)}>
+            <Icon name="star" size={18} /> {home[home.length - 1].name}
           </button>
-        ))}
-        {(settings.tool === 'pen' || settings.tool === 'highlighter') && (
-          <>
-            {palette.map((c) => (
-              <button
-                key={c}
-                className={'swatch' + (settings.color === c ? ' active' : '')}
-                style={{ background: c }}
-                onClick={() => setSettings((s) => ({ ...s, color: c }))}
-                title={c}
-              />
-            ))}
-            <select
-              value={settings.width}
-              onChange={(e) => setSettings((s) => ({ ...s, width: Number(e.target.value) }))}
-              title="Thickness"
-            >
-              <option value={0.0012}>Fine</option>
-              <option value={0.0025}>Medium</option>
-              <option value={0.005}>Bold</option>
-            </select>
-          </>
         )}
-        {settings.tool === 'highlighter' && (
-          <label className="toggle" title="Highlights cover the text under your stroke">
-            <input
-              type="checkbox"
-              checked={settings.snapText !== false}
-              onChange={(e) => setSettings((s) => ({ ...s, snapText: e.target.checked }))}
-            />
-            Snap to text
-          </label>
-        )}
-        <label className="toggle" title="When on, fingers scroll and only a pen/Apple Pencil draws">
-          <input type="checkbox" checked={settings.penOnly} onChange={(e) => setSettings((s) => ({ ...s, penOnly: e.target.checked }))} />
-          Pencil only
-        </label>
-        <button onClick={doUndo} disabled={!undoRef.current.length} title="Undo (Ctrl+Z)">
-          ↶
+        <div className="spacer" />
+        <button className="nav" onClick={onSignOut}>
+          <Icon name="logout" size={18} /> Sign out
         </button>
-        <button onClick={doRedo} disabled={!redoRef.current.length} title="Redo (Ctrl+Y)">
-          ↷
-        </button>
-        <button onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}>−</button>
-        <span className="muted">{Math.round(zoom * 100)}%</span>
-        <button onClick={() => setZoom((z) => Math.min(4, z + 0.25))}>+</button>
-        <button onClick={onExport} disabled={!bytes || !doc} title="Download a PDF with annotations baked in">
-          ⤓ Export
-        </button>
-        <span className={'status ' + status}>{STATUS_TEXT[status]}</span>
-      </header>
-      {paletteAt && (
-        <div className="palette-backdrop" onPointerDown={() => setPalette(null)}>
-          <div
-            className="palette"
-            style={{
-              left: Math.min(Math.max(8, paletteAt.x - 150), window.innerWidth - 308),
-              top: paletteAt.y + 24 + 150 > window.innerHeight ? paletteAt.y - 150 : paletteAt.y + 24,
-            }}
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <div className="row">
-              {tools.map(([t, icon, label]) => (
-                <button
-                  key={t}
-                  className={settings.tool === t ? 'active' : ''}
-                  onClick={() => {
-                    setTool(t);
-                    if (t !== 'pen' && t !== 'highlighter') setPalette(null);
-                  }}
-                  title={label}
-                >
-                  {icon}
+      </aside>
+      <section className="files-pane">
+        <header className="files-head">
+          <div className="crumbs">
+            {path.map((c, i) => (
+              <span key={c.id + i}>
+                {i > 0 && <span className="crumb-sep">›</span>}
+                <button className="crumb" onClick={() => goTo(path.slice(0, i + 1))}>
+                  {c.name}
                 </button>
-              ))}
-            </div>
-            {(settings.tool === 'pen' || settings.tool === 'highlighter') && (
-              <div className="row">
-                {(settings.tool === 'highlighter' ? HL_COLORS : COLORS).map((c) => (
-                  <button
-                    key={c}
-                    className={'swatch' + (settings.color === c ? ' active' : '')}
-                    style={{ background: c }}
-                    onClick={() => {
-                      setSettings((s) => ({ ...s, color: c }));
-                      setPalette(null);
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-            <div className="row">
-              <button onClick={doUndo} disabled={!undoRef.current.length}>
-                ↶ Undo
-              </button>
-              <button onClick={doRedo} disabled={!redoRef.current.length}>
-                ↷ Redo
-              </button>
-            </div>
+              </span>
+            ))}
           </div>
-        </div>
-      )}
-      {bytes && doc ? (
-        <Viewer
-          bytes={bytes}
-          doc={doc}
-          apply={apply}
-          settings={settings}
-          zoom={zoom}
-          onUndoStack={pushUndo}
-          onPalette={(x, y) => setPalette({ x, y })}
-        />
-      ) : (
-        <div className="center">Downloading PDF…</div>
-      )}
+          <label className="search">
+            <Icon name="search" size={16} />
+            <input type="search" placeholder="Search all PDFs" value={search} onChange={(e) => setSearch(e.target.value)} />
+          </label>
+          {!isComputers && (
+            <button
+              className={'btn' + (isHome ? ' on' : '')}
+              onClick={() => {
+                localStorage.setItem('homePath', JSON.stringify(path));
+                setPath([...path]);
+              }}
+              disabled={isHome}
+              title="Open this folder when the app starts"
+            >
+              <Icon name="star" size={16} />
+              <span className="label">{isHome ? 'Home folder' : 'Set as home'}</span>
+            </button>
+          )}
+        </header>
+        {!shown && (
+          <div className="center muted">
+            <div className="spinner" />
+            {isComputers && !search ? 'Finding your computers…' : 'Loading…'}
+          </div>
+        )}
+        {shown && shown.length === 0 && <div className="center muted">{results ? 'No PDFs match your search.' : 'No folders or PDFs here.'}</div>}
+        <ul className="files">
+          {shown?.map((f) => {
+            const folder = f.mimeType === FOLDER_MIME;
+            return (
+              <li key={f.id}>
+                <button onClick={() => (folder ? goTo([...path, { id: f.id, name: f.name }]) : onOpen(f))}>
+                  <span className={'ficon ' + (folder ? (isComputers ? 'pc' : 'folder') : 'pdf')}>
+                    <Icon name={folder ? (isComputers ? 'monitor' : 'folder') : 'file'} size={20} />
+                  </span>
+                  <span className="name">{f.name}</span>
+                  {f.modifiedTime && <span className="muted date">{new Date(f.modifiedTime).toLocaleDateString()}</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
     </div>
   );
 }
+
