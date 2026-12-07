@@ -9,7 +9,9 @@ export function savedSignature(): string | null {
 
 export default function SignaturePad({ onDone, onCancel }: { onDone: (src: string) => void; onCancel: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [mode, setMode] = useState<'draw' | 'type'>('draw');
+  const [mode, setMode] = useState<'draw' | 'type' | 'upload'>('draw');
+  const [upload, setUpload] = useState<HTMLImageElement | null>(null);
+  const [removeBg, setRemoveBg] = useState(true);
   const [typed, setTyped] = useState('');
   const [empty, setEmpty] = useState(true);
   const last = useRef<[number, number] | null>(null);
@@ -37,7 +39,37 @@ export default function SignaturePad({ onDone, onCancel }: { onDone: (src: strin
       ctx.fillText(typed, W / 2, H / 2);
       setEmpty(false);
     }
-  }, [mode, typed]);
+    if (mode === 'upload' && upload) {
+      // Fit the image into the pad.
+      const k = Math.min((W - 20) / upload.width, (H - 20) / upload.height);
+      const w = upload.width * k;
+      const h = upload.height * k;
+      ctx.drawImage(upload, (W - w) / 2, (H - h) / 2, w, h);
+      if (removeBg) {
+        // Make white / near-white paper transparent so the signature sits cleanly on the page.
+        const img = ctx.getImageData(0, 0, c.width, c.height);
+        const d = img.data;
+        for (let i = 0; i < d.length; i += 4) {
+          const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          if (lum > 225) d[i + 3] = 0;
+          else if (lum > 170) d[i + 3] = Math.min(d[i + 3], Math.round(((225 - lum) / 55) * 255));
+        }
+        ctx.putImageData(img, 0, 0);
+      }
+      setEmpty(false);
+    }
+  }, [mode, typed, upload, removeBg]);
+
+  const onFile = (file: File | undefined) => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      setUpload(img);
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  };
 
   const pos = (e: React.PointerEvent): [number, number] => {
     const r = canvas.current!.getBoundingClientRect();
@@ -45,6 +77,10 @@ export default function SignaturePad({ onDone, onCancel }: { onDone: (src: strin
   };
   const down = (e: React.PointerEvent) => {
     if (mode !== 'draw') return;
+    if (empty) {
+      const c = canvas.current!;
+      c.getContext('2d')!.clearRect(0, 0, c.width, c.height);
+    }
     (e.target as Element).setPointerCapture(e.pointerId);
     last.current = pos(e);
   };
@@ -67,6 +103,7 @@ export default function SignaturePad({ onDone, onCancel }: { onDone: (src: strin
 
   const clear = () => {
     setTyped('');
+    setUpload(null);
     const c = canvas.current!;
     c.getContext('2d')!.clearRect(0, 0, c.width, c.height);
     setEmpty(true);
@@ -112,7 +149,22 @@ export default function SignaturePad({ onDone, onCancel }: { onDone: (src: strin
           <button className={'btn' + (mode === 'type' ? ' on' : '')} onClick={() => setMode('type')}>
             Type
           </button>
+          <button className={'btn' + (mode === 'upload' ? ' on' : '')} onClick={() => setMode('upload')}>
+            Upload image
+          </button>
         </div>
+        {mode === 'upload' && (
+          <div className="upload-row">
+            <label className="btn">
+              Choose PNG or photo…
+              <input type="file" accept="image/png,image/jpeg,image/*" hidden onChange={(e) => onFile(e.target.files?.[0])} />
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={removeBg} onChange={(e) => setRemoveBg(e.target.checked)} />
+              <span>Remove white background</span>
+            </label>
+          </div>
+        )}
         {mode === 'type' && (
           <input className="text-input" placeholder="Type your name" value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus />
         )}
@@ -125,7 +177,14 @@ export default function SignaturePad({ onDone, onCancel }: { onDone: (src: strin
           onPointerUp={up}
           onPointerCancel={up}
         />
-        <p className="muted small">{mode === 'draw' ? 'Sign with your Pencil, finger or mouse.' : 'Shown in a handwriting font.'} Saved on this device for next time.</p>
+        <p className="muted small">
+          {mode === 'draw'
+            ? 'Sign with your Pencil, finger or mouse.'
+            : mode === 'type'
+              ? 'Shown in a handwriting font.'
+              : 'A PNG with a transparent background works best; photos of a signature on white paper work too.'}{' '}
+          Saved on this device for next time.
+        </p>
         <div className="modal-actions">
           <button className="btn" onClick={clear}>
             Clear

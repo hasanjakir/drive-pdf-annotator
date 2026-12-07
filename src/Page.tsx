@@ -385,10 +385,46 @@ function PageImpl(props: PageProps) {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  // Sign tool: a tap (finger, Pencil or mouse) places the saved signature. Taps are detected on
+  // pointer-up so a finger can still scroll the page in Pencil-only mode.
+  const signTap = useRef<{ x: number; y: number } | null>(null);
+  const placeSignature = (pt: Pt) => {
+    const src = savedSignature();
+    if (!src) {
+      onNeedSignature?.();
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const w = 0.28;
+      const h = (w * (img.height / img.width)) / aspect;
+      const sig: Signature = {
+        kind: 'signature',
+        id: newId(),
+        page: pageNum,
+        x: Math.min(1 - w, Math.max(0, pt[0] - w / 2)),
+        y: Math.min(1 - h, Math.max(0, pt[1] - h / 2)),
+        w,
+        h,
+        src,
+        updatedAt: Date.now(),
+        device: deviceId(),
+        by: deviceName(),
+      };
+      onUndoStack([{ ...sig, deleted: true }]);
+      apply([sig]);
+    };
+    img.src = src;
+  };
+
   const onDown = (e: React.PointerEvent) => {
     if (!interactive) return;
     startHold(e);
     if (!drawing) return;
+    if (settings.tool === 'sign') {
+      signTap.current = { x: e.clientX, y: e.clientY };
+      return;
+    }
     // Pencil-only: fingers are left to the browser's native (momentum) scrolling.
     if (e.pointerType === 'touch' && penOnly) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -402,35 +438,6 @@ function PageImpl(props: PageProps) {
     const tool = settings.tool;
     if (tool === 'eraser') return eraseAt(pt);
     if (tool === 'note') return;
-    if (tool === 'sign') {
-      const src = savedSignature();
-      if (!src) {
-        onNeedSignature?.();
-        return;
-      }
-      const img = new Image();
-      img.onload = () => {
-        const w = 0.28;
-        const h = (w * (img.height / img.width)) / aspect;
-        const sig: Signature = {
-          kind: 'signature',
-          id: newId(),
-          page: pageNum,
-          x: Math.min(1 - w, Math.max(0, pt[0] - w / 2)),
-          y: Math.min(1 - h, Math.max(0, pt[1] - h / 2)),
-          w,
-          h,
-          src,
-          updatedAt: Date.now(),
-          device: deviceId(),
-          by: deviceName(),
-        };
-        onUndoStack([{ ...sig, deleted: true }]);
-        apply([sig]);
-      };
-      img.src = src;
-      return;
-    }
     if (tool === 'lasso') {
       if (bounds && pt[0] >= bounds.l && pt[0] <= bounds.r && pt[1] >= bounds.t && pt[1] <= bounds.b) {
         dragStart.current = [pt[0], pt[1]];
@@ -531,6 +538,12 @@ function PageImpl(props: PageProps) {
 
   const onUp = (e: React.PointerEvent) => {
     cancelHold();
+    if (settings.tool === 'sign') {
+      const t = signTap.current;
+      signTap.current = null;
+      if (t && !holdFired.current && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 10) placeSignature(toPt(e));
+      return;
+    }
     if (e.pointerType === 'touch' && penOnly) return;
     if (holdFired.current) return;
     const tool = settings.tool;
@@ -649,7 +662,7 @@ function PageImpl(props: PageProps) {
         viewBox={`0 0 ${UNITS} ${H}`}
         preserveAspectRatio="none"
         style={{
-          touchAction: drawing ? (penOnly ? 'pan-x pan-y' : 'none') : 'auto',
+          touchAction: drawing ? (penOnly || settings.tool === 'sign' ? 'pan-x pan-y' : 'none') : 'auto',
           cursor: !drawing ? 'default' : settings.tool === 'lasso' ? (drag ? 'grabbing' : 'default') : 'crosshair',
           pointerEvents: interactive ? 'auto' : 'none',
         }}
@@ -658,6 +671,7 @@ function PageImpl(props: PageProps) {
         onPointerUp={onUp}
         onPointerCancel={() => {
           cancelHold();
+          signTap.current = null;
           live.current = null;
           liveShape.current = null;
           lasso.current = null;

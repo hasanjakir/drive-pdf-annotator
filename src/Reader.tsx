@@ -361,6 +361,7 @@ export default function Reader({
         className={'icon-btn' + (settings.tool === t ? ' active' : '')}
         onClick={() => {
           setTool(t);
+          if (t === 'sign' && !savedSignature()) setSigPad(true);
           onPick?.();
         }}
         title={label}
@@ -451,11 +452,11 @@ export default function Reader({
           {settings.tool === 'sign' && (
             <>
               <div className="sep" />
-              <button className="btn" onClick={() => setSigPad(true)} title="Draw or type a new signature">
+              <button className="btn" onClick={() => setSigPad(true)} title="Draw, type or upload a new signature" aria-label="Change signature">
                 <Icon name="edit" size={16} />
                 <span className="label">{savedSignature() ? 'Change signature' : 'Create signature'}</span>
               </button>
-              <button className="btn primary" onClick={() => setSignDialog(true)} title="Save a copy with signatures burned in">
+              <button className="btn primary" onClick={() => setSignDialog(true)} title="Save a copy with signatures burned in" aria-label="Save signed copy">
                 <Icon name="download" size={16} />
                 <span className="label">Save signed copy</span>
               </button>
@@ -463,12 +464,14 @@ export default function Reader({
           )}
           {settings.tool === 'pen' && (
             <button
-              className={'icon-btn' + (settings.pressure ? ' active' : '')}
+              className={'chip' + (settings.pressure ? ' on' : '')}
               onClick={() => setSettings((s) => ({ ...s, pressure: !s.pressure }))}
               title={settings.pressure ? 'Pressure on: pressing harder draws thicker lines' : 'Pressure off: every line is the chosen size'}
               aria-label="Pencil pressure"
+              aria-pressed={!!settings.pressure}
             >
-              <Icon name="pressure" />
+              <Icon name="pressure" size={16} />
+              Pressure
             </button>
           )}
           {settings.tool === 'highlighter' && (
@@ -535,7 +538,7 @@ export default function Reader({
         <button className="icon-btn" onClick={theme.cycle} title={THEME_LABEL[theme.mode]} aria-label={THEME_LABEL[theme.mode]}>
           <Icon name={theme.mode === 'system' ? 'auto' : theme.mode === 'dark' ? 'moon' : 'sun'} />
         </button>
-        <button className="btn" onClick={onExport} disabled={!bytes || !doc} title="Download a PDF with annotations baked in">
+        <button className="btn" onClick={onExport} disabled={!bytes || !doc} title="Download a PDF with annotations baked in" aria-label="Export">
           <Icon name="download" size={18} />
           <span className="label">Export</span>
         </button>
@@ -668,6 +671,16 @@ export default function Reader({
           >
             <div className="seg">{toolButtons(() => undefined)}</div>
             {colored && <div className="seg swatches">{swatches(() => setPalette(null))}</div>}
+            {settings.tool === 'pen' && (
+              <button
+                className={'chip' + (settings.pressure ? ' on' : '')}
+                onClick={() => setSettings((s) => ({ ...s, pressure: !s.pressure }))}
+                aria-pressed={!!settings.pressure}
+              >
+                <Icon name="pressure" size={16} />
+                Pressure {settings.pressure ? 'on' : 'off'}
+              </button>
+            )}
             <div className="seg">
               <button className="btn" onClick={doUndo} disabled={!undoRef.current.length}>
                 <Icon name="undo" size={18} /> Undo

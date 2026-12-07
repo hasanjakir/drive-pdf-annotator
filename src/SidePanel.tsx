@@ -48,6 +48,9 @@ const KIND_LABEL: Record<string, string> = { stroke: 'Ink', highlight: 'Highligh
 
 export default function SidePanel(p: Props) {
   const searchInput = useRef<HTMLInputElement>(null);
+  const [width, setWidth] = useState(() => Number(localStorage.getItem('panelWidth')) || 320);
+  const resize = useRef<{ x: number; w: number } | null>(null);
+  useEffect(() => localStorage.setItem('panelWidth', String(Math.round(width))), [width]);
   useEffect(() => {
     if (p.tab === 'search') searchInput.current?.focus();
   }, [p.tab]);
@@ -62,7 +65,22 @@ export default function SidePanel(p: Props) {
   const annotations = live.filter((i) => i.kind !== 'bookmark').sort((a, b) => a.page - b.page || a.updatedAt - b.updatedAt);
 
   return (
-    <aside className="side-panel">
+    <aside className="side-panel" style={{ width }}>
+      <div
+        className="side-resize"
+        title="Drag to resize"
+        onPointerDown={(e) => {
+          (e.currentTarget as Element).setPointerCapture(e.pointerId);
+          resize.current = { x: e.clientX, w: width };
+        }}
+        onPointerMove={(e) => {
+          if (!resize.current) return;
+          setWidth(Math.min(window.innerWidth * 0.8, Math.max(220, resize.current.w + e.clientX - resize.current.x)));
+        }}
+        onPointerUp={() => (resize.current = null)}
+        onPointerCancel={() => (resize.current = null)}
+        onDoubleClick={() => setWidth((w) => (w < 450 ? 520 : 320))}
+      />
       <div className="side-tabs">
         {TABS.map(([t, icon, label]) => (
           <button key={t} className={'icon-btn' + (p.tab === t ? ' active' : '')} onClick={() => p.setTab(t)} title={label} aria-label={label}>
@@ -186,7 +204,7 @@ function Outline({ pdf, goTo, page }: { pdf: PDFDocumentProxy | null; goTo: (p: 
           } catch {
             /* unresolvable destination */
           }
-          return { title: it.title, page: pg, items: await resolve(it.items) };
+          return { title: it.title.replace(/\s+/g, " ").trim(), page: pg, items: await resolve(it.items) };
         }),
       );
     pdf
