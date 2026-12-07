@@ -124,7 +124,7 @@ export default function SidePanel(p: Props) {
                   <button className="row" onClick={() => p.goTo(a.page)}>
                     <span className="swatch-dot" style={{ background: 'color' in a ? a.color : '#fab005' }} />
                     <span className="grow">
-                      <span className="kind">{a.kind === 'shape' ? a.shape[0].toUpperCase() + a.shape.slice(1) : KIND_LABEL[a.kind]}</span>
+                      <span className="kind">{a.kind === 'shape' ? a.shape[0].toUpperCase() + a.shape.slice(1) : a.kind === 'highlight' && a.style === 'underline' ? 'Underline' : KIND_LABEL[a.kind]}</span>
                       {a.kind === 'note' && <span className="snippet">{a.text}</span>}
                       <span className="meta">
                         p. {a.page}

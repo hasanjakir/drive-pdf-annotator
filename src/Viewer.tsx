@@ -140,11 +140,17 @@ export default function Viewer(props: Props) {
 
   // --- Zoom with anchor: keep the point under the cursor/fingers in place ---
   const anchor = useRef<{ x: number; y: number } | null>(null);
+  const clearTransform = useRef(false);
   const prevWidth = useRef(cssWidth);
   useLayoutEffect(() => {
     const el = scrollRef.current;
     const old = prevWidth.current;
     prevWidth.current = cssWidth;
+    if (clearTransform.current && el?.firstElementChild) {
+      clearTransform.current = false;
+      const c = el.firstElementChild as HTMLElement;
+      c.style.transform = c.style.willChange = '';
+    }
     if (!el || old === cssWidth) return;
     const r = el.getBoundingClientRect();
     const ax = anchor.current ? anchor.current.x - r.left : el.clientWidth / 2;
@@ -175,23 +181,81 @@ export default function Viewer(props: Props) {
           pending = 1;
         });
     };
-    // iPad / Safari pinch.
+    // iPad / Safari pinch: scale the already-rendered pages with a GPU transform while the
+    // fingers move (no re-render, so no jitter), then commit the zoom once when they lift.
     let start = 1;
+    let sx = 0;
+    let sy = 0;
+    let target = 1;
+    let dx = 0;
+    let dy = 0;
+    let pinching = false;
+    let praf = 0;
+    const content = () => el.firstElementChild as HTMLElement | null;
+    const paint = () => {
+      praf = 0;
+      const c = content();
+      if (c) c.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${target / start})`;
+    };
     const onGestureStart = (e: Event) => {
       e.preventDefault();
-      start = zoomRef.current;
+      const g = e as Event & { clientX: number; clientY: number };
+      start = target = zoomRef.current;
+      sx = g.clientX;
+      sy = g.clientY;
+      dx = dy = 0;
+      pinching = true;
+      const c = content();
+      if (c) {
+        const r = c.getBoundingClientRect();
+        c.style.transformOrigin = `${sx - r.left}px ${sy - r.top}px`;
+        c.style.willChange = 'transform';
+      }
     };
     const onGestureChange = (e: Event) => {
       e.preventDefault();
+      if (!pinching) return;
       const g = e as Event & { scale: number; clientX: number; clientY: number };
-      anchor.current = { x: g.clientX, y: g.clientY };
-      setZoom(clampZoom(start * g.scale));
+      target = clampZoom(start * g.scale);
+      dx = g.clientX - sx;
+      dy = g.clientY - sy;
+      if (!praf) praf = requestAnimationFrame(paint);
+    };
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault();
+      if (!pinching) return;
+      pinching = false;
+      cancelAnimationFrame(praf);
+      praf = 0;
+      const c = content();
+      if (Math.abs(target - start) < 0.001) {
+        if (c) c.style.transform = c.style.willChange = '';
+        el.scrollLeft -= dx;
+        el.scrollTop -= dy;
+        return;
+      }
+      // Pan by the finger movement, then let the zoom-anchor effect scale around the fingers.
+      el.scrollLeft -= dx;
+      el.scrollTop -= dy;
+      anchor.current = { x: sx + dx, y: sy + dy };
+      clearTransform.current = true;
+      setZoom(target);
+      // If the width did not change after rounding, still drop the transform.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!clearTransform.current) return;
+        clearTransform.current = false;
+        const c2 = content();
+        if (c2) c2.style.transform = c2.style.willChange = '';
+      }));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('gesturestart', onGestureStart);
     el.addEventListener('gesturechange', onGestureChange);
+    el.addEventListener('gestureend', onGestureEnd);
     return () => {
       cancelAnimationFrame(raf);
+      cancelAnimationFrame(praf);
+      el.removeEventListener('gestureend', onGestureEnd);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('gesturestart', onGestureStart);
       el.removeEventListener('gesturechange', onGestureChange);

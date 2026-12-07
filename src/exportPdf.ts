@@ -44,6 +44,11 @@ export async function exportAnnotated(bytes: ArrayBuffer, doc: AnnotationDoc): P
           lineCap: hl ? LineCapStyle.Butt : LineCapStyle.Round,
         });
       }
+    } else if (item.kind === 'highlight' && item.style === 'underline') {
+      for (const [x, y, w, h] of item.rects) {
+        const t = Math.max(0.6, h * box.height * 0.07);
+        page.drawRectangle({ x: X(x), y: Y(y + h) - t * 0.4, width: w * box.width, height: t, color: hexToRgb(item.color) });
+      }
     } else if (item.kind === 'highlight') {
       for (const [x, y, w, h] of item.rects) {
         page.drawRectangle({

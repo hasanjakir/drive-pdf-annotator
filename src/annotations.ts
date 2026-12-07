@@ -2,7 +2,7 @@
 // Deletion is a tombstone (deleted: true), so merging two copies is a simple
 // "newest version of each id wins" and never loses another device's work.
 
-export type Tool = 'pen' | 'highlighter' | 'eraser' | 'note' | 'hand' | 'lasso' | 'shape' | 'sign';
+export type Tool = 'pen' | 'highlighter' | 'underline' | 'eraser' | 'note' | 'hand' | 'lasso' | 'shape' | 'sign';
 export type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse';
 
 /** x, y are fractions (0..1) of the page width/height; p is pen pressure. */
@@ -38,6 +38,8 @@ export interface Note extends Base {
 export interface Highlight extends Base {
   kind: 'highlight';
   color: string;
+  /** 'underline' draws a line under the text instead of a translucent band. */
+  style?: 'underline';
   rects: [number, number, number, number][];
 }
 

@@ -3,7 +3,7 @@ import { clientIdConfigured, consumeRedirect, getToken, hasSignedInBefore, signI
 import type { DriveItem } from './drive';
 import { AuthError, FOLDER_MIME, getMeta, listComputers, listFolder, listStarred, markViewed, searchPdfs, setStarred } from './drive';
 import { deviceName, setDeviceName } from './annotations';
-import { THEME_LABEL, useTheme } from './theme';
+import { THEME_ICON, THEME_LABEL, useTheme } from './theme';
 import { cachedMeta, rememberMeta } from './offline';
 import Reader from './Reader';
 import { Icon } from './icons';
@@ -256,7 +256,7 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
           <Icon name="edit" size={18} /> This device: {devName}
         </button>
         <button className="nav" onClick={theme.cycle} title={THEME_LABEL[theme.mode]}>
-          <Icon name={theme.mode === 'system' ? 'auto' : theme.mode === 'dark' ? 'moon' : 'sun'} size={18} /> {THEME_LABEL[theme.mode].replace('Theme: ', 'Theme: ')}
+          <Icon name={THEME_ICON[theme.mode]} size={18} /> {THEME_LABEL[theme.mode].replace('Theme: ', 'Theme: ')}
         </button>
         <button className="nav" onClick={onSignOut}>
           <Icon name="logout" size={18} /> Sign out

@@ -36,6 +36,22 @@
   --glass: rgba(30,31,37,.94);
   color-scheme: dark;
 }
+[data-theme='dark'][data-tone='dim'] {
+  --bg: #22262e;
+  --panel: #2a2f38;
+  --line: #3a404b;
+  --text: #dde1e8;
+  --muted: #9aa1ad;
+  --accent: #8ea2ff;
+  --accent-soft: #343c5c;
+  --shadow: 0 1px 2px rgba(0,0,0,.25), 0 4px 16px rgba(0,0,0,.2);
+  --hover: #343a45;
+  --subtle: #2f343e;
+  --input: #2f343e;
+  --icon: #c8cdd6;
+  --glass: rgba(42,47,56,.94);
+}
+[data-tone='dim'] .dark-pages .page { filter: invert(.8) hue-rotate(180deg) sepia(.08); }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body {

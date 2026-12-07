@@ -116,6 +116,7 @@ function PageImpl(props: PageProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const livePath = useRef<SVGPathElement>(null);
   const livePoly = useRef<SVGPolylineElement>(null);
+  const liveSnap = useRef<SVGPathElement>(null);
   const [visible, setVisible] = useState(false);
   const cssHeight = cssWidth * aspect;
   const dpr = window.devicePixelRatio || 1;
@@ -264,13 +265,23 @@ function PageImpl(props: PageProps) {
     if (settings.tool !== 'lasso') setSelection([]);
   }, [settings.tool]);
 
+  const snapping = settings.tool === 'underline' || (settings.tool === 'highlighter' && settings.snapText !== false);
   const showLive = (st: Stroke | null) => {
     const path = livePath.current;
     const poly = livePoly.current;
     if (!path || !poly) return;
     const g = st && st.tool === 'pen' ? penGeometry(st, aspect) : null;
     path.setAttribute('d', g ? g.d : '');
+    // Highlighter/underline: preview exactly the text that will be marked.
+    const snap = liveSnap.current;
+    const rects = st && st.tool === 'highlighter' && snapping && textRuns.current ? snapToText(textRuns.current, st.points) : null;
+    if (snap) {
+      snap.setAttribute('d', rects ? rectsPath(rects, aspect, settings.tool === 'underline') : '');
+      if (st) snap.setAttribute('fill', st.color);
+      snap.setAttribute('fill-opacity', settings.tool === 'underline' ? '1' : '0.4');
+    }
     poly.setAttribute('points', st && st.tool === 'highlighter' ? polyline(st, aspect) : '');
+    poly.setAttribute('stroke-opacity', rects ? '0.12' : '0.35');
     if (st && g) {
       path.setAttribute('fill', g.mode === 'fill' ? st.color : 'none');
       path.setAttribute('stroke', g.mode === 'stroke' ? st.color : 'none');
@@ -477,9 +488,9 @@ function PageImpl(props: PageProps) {
       kind: 'stroke',
       id: newId(),
       page: pageNum,
-      tool: tool === 'highlighter' ? 'highlighter' : 'pen',
+      tool: tool === 'highlighter' || tool === 'underline' ? 'highlighter' : 'pen',
       color: settings.color,
-      width: tool === 'highlighter' ? settings.width * 4 : settings.width,
+      width: tool === 'highlighter' ? settings.width * 4 : tool === 'underline' ? settings.width * 2 : settings.width,
       points: [pt],
       updatedAt: Date.now(),
       device: deviceId(),
@@ -615,14 +626,20 @@ function PageImpl(props: PageProps) {
       rawTip.current = null;
     }
     st.points = st.points.map(([x, y, p]) => [Math.round(x * 1e4) / 1e4, Math.round(y * 1e4) / 1e4, p]);
-    if (st.tool === 'highlighter' && settings.snapText !== false && textRuns.current) {
+    const underline = settings.tool === 'underline';
+    if (st.tool === 'highlighter' && snapping && textRuns.current) {
       const rects = snapToText(textRuns.current, st.points);
       if (rects) {
-        const h: Highlight = { kind: 'highlight', id: st.id, page: pageNum, color: st.color, rects, updatedAt: Date.now(), device: deviceId(), by: deviceName() };
+        const h: Highlight = { kind: 'highlight', id: st.id, page: pageNum, color: st.color, rects, ...(underline ? { style: 'underline' as const } : {}), updatedAt: Date.now(), device: deviceId(), by: deviceName() };
         onUndoStack([{ ...h, deleted: true }]);
         apply([h]);
         return;
       }
+    }
+    // An underline that missed the text is kept as a plain pen line.
+    if (underline) {
+      st.tool = 'pen';
+      st.width = settings.width;
     }
     onUndoStack([{ ...st, deleted: true }]);
     apply([{ ...st, updatedAt: Date.now() }]);
@@ -663,6 +680,7 @@ function PageImpl(props: PageProps) {
         {marks.map((m) => (
           <Mark key={m.id} item={m} aspect={aspect} />
         ))}
+        <path ref={liveSnap} />
         <polyline ref={livePoly} fill="none" strokeOpacity={0.35} strokeLinejoin="round" />
       </svg>
       {hits?.map(([x, y, w, h], i) => (
@@ -891,6 +909,13 @@ const ShapeEl = memo(function ShapeEl({ s, aspect }: { s: Shape; aspect: number 
 });
 
 const Mark = memo(function Mark({ item, aspect }: { item: Item; aspect: number }) {
+  if (item.kind === 'highlight' && item.style === 'underline') {
+    return (
+      <path d={rectsPath(item.rects, aspect, true)} fill={item.color}>
+        {item.by && <title>{'Underline · ' + item.by}</title>}
+      </path>
+    );
+  }
   if (item.kind === 'highlight') {
     return (
       <g fill={item.color} fillOpacity={0.4}>
@@ -906,6 +931,20 @@ const Mark = memo(function Mark({ item, aspect }: { item: Item; aspect: number }
   }
   return null;
 });
+
+/** SVG path for text rects: filled boxes, or thin lines under the text for underlines. */
+function rectsPath(rects: [number, number, number, number][], aspect: number, underline: boolean): string {
+  return rects
+    .map(([x, y, w, h]) => {
+      const X = x * UNITS;
+      const W = w * UNITS;
+      if (!underline) return `M${X} ${y * UNITS * aspect}h${W}v${h * UNITS * aspect}h${-W}z`;
+      const t = Math.max(0.9, h * UNITS * aspect * 0.07);
+      const Y = (y + h) * UNITS * aspect - t * 0.6;
+      return `M${X} ${Y}h${W}v${t}h${-W}z`;
+    })
+    .join('');
+}
 
 const Page = memo(PageImpl);
 export default Page;

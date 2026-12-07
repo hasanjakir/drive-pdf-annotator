@@ -8,7 +8,7 @@ import type { PanelTab, SearchResult } from './SidePanel';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { TextRun } from './textSnap';
 import { findInRuns, loadTextRuns } from './textSnap';
-import { THEME_LABEL, useTheme } from './theme';
+import { THEME_ICON, THEME_LABEL, useTheme } from './theme';
 import type { Bookmark, Item, ShapeKind, Tool } from './annotations';
 import { deviceId, deviceName, newId } from './annotations';
 import { useAnnotationSync } from './useAnnotationSync';
@@ -40,6 +40,7 @@ const TOOLS: [Tool, IconName, string][] = [
   ['hand', 'hand', 'Read / scroll (H)'],
   ['pen', 'pen', 'Pen (P)'],
   ['highlighter', 'highlighter', 'Highlighter (L)'],
+  ['underline', 'underline', 'Underline (U)'],
   ['eraser', 'eraser', 'Eraser (E)'],
   ['note', 'note', 'Text note (N)'],
   ['shape', 'shapes', 'Shapes (S)'],
@@ -197,7 +198,7 @@ export default function Reader({
         color:
           tool === 'highlighter' && !HL_COLORS.includes(s.color)
             ? HL_COLORS[0]
-            : tool === 'pen' && !COLORS.includes(s.color)
+            : (tool === 'pen' || tool === 'underline') && !COLORS.includes(s.color)
               ? COLORS[0]
               : s.color,
       })),
@@ -232,7 +233,7 @@ export default function Reader({
         e.preventDefault();
         setPanel('search');
       } else if (!mod && !e.altKey) {
-        const t = ({ h: 'hand', p: 'pen', l: 'highlighter', e: 'eraser', n: 'note', s: 'shape', v: 'lasso' } as Record<string, Tool>)[k];
+        const t = ({ h: 'hand', p: 'pen', l: 'highlighter', u: 'underline', e: 'eraser', n: 'note', s: 'shape', v: 'lasso' } as Record<string, Tool>)[k];
         if (t) setTool(t);
       }
     };
@@ -350,7 +351,7 @@ export default function Reader({
   };
 
   const palette = settings.tool === 'highlighter' ? HL_COLORS : COLORS;
-  const inking = settings.tool === 'pen' || settings.tool === 'highlighter';
+  const inking = settings.tool === 'pen' || settings.tool === 'highlighter' || settings.tool === 'underline';
   const colored = inking || settings.tool === 'shape';
   const [statusText, statusIcon] = STATUS[status];
 
@@ -536,7 +537,7 @@ export default function Reader({
           </button>
         )}
         <button className="icon-btn" onClick={theme.cycle} title={THEME_LABEL[theme.mode]} aria-label={THEME_LABEL[theme.mode]}>
-          <Icon name={theme.mode === 'system' ? 'auto' : theme.mode === 'dark' ? 'moon' : 'sun'} />
+          <Icon name={THEME_ICON[theme.mode]} />
         </button>
         <button className="btn" onClick={onExport} disabled={!bytes || !doc} title="Download a PDF with annotations baked in" aria-label="Export">
           <Icon name="download" size={18} />

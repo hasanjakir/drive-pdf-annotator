@@ -54,48 +54,127 @@ export async function loadTextRuns(page: PDFPageProxy): Promise<TextRun[]> {
   return runs;
 }
 
-/** Returns highlight rects for the text the stroke passed over, or null if it missed all text. */
-export function snapToText(runs: TextRun[], pts: Pt[]): [number, number, number, number][] | null {
-  // Assign each point to the run whose line it is inside (nearest line center if several).
-  const hit = new Map<TextRun, { min: number; max: number }>();
-  for (const [x, y] of pts) {
-    let best: TextRun | null = null;
-    let bestD = Infinity;
-    for (const r of runs) {
-      if (y < r.top || y > r.bottom) continue;
-      const pad = (r.bottom - r.top) * 0.5;
-      if (x < r.xs[0] - pad || x > r.xs[r.xs.length - 1] + pad) continue;
-      const d = Math.abs(y - (r.top + r.bottom) / 2);
-      if (d < bestD) {
-        bestD = d;
-        best = r;
-      }
-    }
-    if (!best) continue;
-    const h = hit.get(best);
-    if (h) {
-      h.min = Math.min(h.min, x);
-      h.max = Math.max(h.max, x);
-    } else hit.set(best, { min: x, max: x });
+interface Line {
+  runs: TextRun[];
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+interface Pos {
+  line: number;
+  run: number;
+  ch: number;
+}
+
+// Group runs into visual lines (reading order), cached per runs array.
+const lineCache = new WeakMap<TextRun[], Line[]>();
+function linesOf(runs: TextRun[]): Line[] {
+  const hit = lineCache.get(runs);
+  if (hit) return hit;
+  const sorted = [...runs].sort((a, b) => a.top - b.top || a.xs[0] - b.xs[0]);
+  const lines: Line[] = [];
+  for (const r of sorted) {
+    const h = r.bottom - r.top;
+    const mid = (r.top + r.bottom) / 2;
+    const left = r.xs[0];
+    const right = r.xs[r.xs.length - 1];
+    // Same line: vertical centre inside the line and not far away horizontally (keeps columns apart).
+    const line = lines.find(
+      (l) => mid > l.top && mid < l.bottom && Math.abs((l.top + l.bottom) / 2 - mid) < h * 0.5 && left < l.right + h * 3 && right > l.left - h * 3,
+    );
+    if (line) {
+      line.runs.push(r);
+      line.top = Math.min(line.top, r.top);
+      line.bottom = Math.max(line.bottom, r.bottom);
+      line.left = Math.min(line.left, left);
+      line.right = Math.max(line.right, right);
+    } else lines.push({ runs: [r], top: r.top, bottom: r.bottom, left, right });
   }
-  // Treat runs on the same line as one: extend the x-range across runs between the stroke's ends.
-  const rects: [number, number, number, number][] = [];
-  for (const [r, { min, max }] of hit) {
-    let first = -1;
-    let last = -1;
-    for (let i = 0; i < r.xs.length - 1; i++) {
-      const c = (r.xs[i] + r.xs[i + 1]) / 2;
-      if (c >= min && c <= max) {
-        if (first < 0) first = i;
-        last = i;
+  for (const l of lines) l.runs.sort((a, b) => a.xs[0] - b.xs[0]);
+  lines.sort((a, b) => a.top - b.top || a.left - b.left);
+  lineCache.set(runs, lines);
+  return lines;
+}
+
+/** The character nearest to a point, if the point is on or close to some text. */
+function charAt(lines: Line[], x: number, y: number): Pos | null {
+  let best: Pos | null = null;
+  let bestD = Infinity;
+  lines.forEach((l, li) => {
+    const h = l.bottom - l.top;
+    const dy = y < l.top ? l.top - y : y > l.bottom ? y - l.bottom : 0;
+    if (dy > h * 0.6) return;
+    if (x < l.left - h * 1.5 || x > l.right + h * 1.5) return;
+    l.runs.forEach((r, ri) => {
+      for (let i = 0; i < r.xs.length - 1; i++) {
+        const dx = x < r.xs[i] ? r.xs[i] - x : x > r.xs[i + 1] ? x - r.xs[i + 1] : 0;
+        const d = dx + dy * 2;
+        if (d < bestD) {
+          bestD = d;
+          best = { line: li, run: ri, ch: i };
+        }
       }
+    });
+  });
+  return best;
+}
+
+const cmp = (a: Pos, b: Pos) => a.line - b.line || a.run - b.run || a.ch - b.ch;
+const isSpace = (c: string) => /\s/.test(c);
+
+/**
+ * Returns rects covering all text between where the stroke starts and where it ends, like a
+ * text selection: whole lines in between are included, and both ends extend to whole words,
+ * so a missed letter or word is still covered. Null if the stroke never touched text.
+ */
+export function snapToText(runs: TextRun[], pts: Pt[]): [number, number, number, number][] | null {
+  const lines = linesOf(runs);
+  if (!lines.length || !pts.length) return null;
+  let a: Pos | null = null;
+  let ai = 0;
+  for (; ai < pts.length && !a; ai++) a = charAt(lines, pts[ai][0], pts[ai][1]);
+  if (!a) return null;
+  let b: Pos | null = null;
+  for (let i = pts.length - 1; i >= ai - 1 && !b; i--) b = charAt(lines, pts[i][0], pts[i][1]);
+  b ??= a;
+  if (cmp(a, b) > 0) [a, b] = [b, a];
+  // Extend to word boundaries (within the run).
+  const ra = lines[a.line].runs[a.run];
+  while (a.ch > 0 && !isSpace(ra.str[a.ch - 1]) && !isSpace(ra.str[a.ch])) a = { ...a, ch: a.ch - 1 };
+  const rb = lines[b.line].runs[b.run];
+  while (b.ch < rb.str.length - 1 && !isSpace(rb.str[b.ch + 1]) && !isSpace(rb.str[b.ch])) b = { ...b, ch: b.ch + 1 };
+  // Middle lines must overlap the stroke horizontally (so a neighbouring column is not grabbed).
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const [x] of pts) {
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+  }
+  const rects: [number, number, number, number][] = [];
+  for (let li = a.line; li <= b.line; li++) {
+    const l = lines[li];
+    if (li !== a.line && li !== b.line) {
+      const h = l.bottom - l.top;
+      if (l.right < minX - h * 2 || l.left > maxX + h * 2) continue;
     }
-    // A short tap on one character still selects it.
-    if (first < 0) {
-      for (let i = 0; i < r.xs.length - 1; i++) if (r.xs[i] <= max && r.xs[i + 1] >= min) first = last = i;
-    }
-    if (first < 0) continue;
-    rects.push([r.xs[first], r.top, r.xs[last + 1] - r.xs[first], r.bottom - r.top]);
+    const sRun = li === a.line ? a.run : 0;
+    const sCh = li === a.line ? a.ch : 0;
+    const eRun = li === b.line ? b.run : l.runs.length - 1;
+    const eCh = li === b.line ? b.ch : l.runs[eRun].xs.length - 2;
+    let x0 = l.runs[sRun].xs[sCh];
+    let x1 = l.runs[eRun].xs[eCh + 1];
+    // Trim trailing/leading spaces.
+    const sStr = l.runs[sRun].str;
+    let s = sCh;
+    while (s < sStr.length - 1 && isSpace(sStr[s]) && (sRun !== eRun || s < eCh)) s++;
+    x0 = l.runs[sRun].xs[s];
+    const eStr = l.runs[eRun].str;
+    let e = eCh;
+    while (e > 0 && isSpace(eStr[e]) && (sRun !== eRun || e > s)) e--;
+    x1 = l.runs[eRun].xs[e + 1];
+    if (x1 - x0 <= 0) continue;
+    rects.push([x0, l.top, x1 - x0, l.bottom - l.top]);
   }
   return rects.length ? rects.map(([x, y, w, h]) => [round(x), round(y), round(w), round(h)]) : null;
 }
