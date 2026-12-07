@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { AnnotationDoc, Highlight, Item, Note, Pt, Stroke } from './annotations';
-import { deviceId, hitTest, newId } from './annotations';
+import { deviceColor, deviceId, deviceName, hitTest, newId } from './annotations';
 import { UNITS, penOutline, polyline } from './ink';
 import type { TextRun } from './textSnap';
 import { loadTextRuns, snapToText } from './textSnap';
@@ -184,7 +184,6 @@ function PageImpl(props: PageProps) {
 
   // --- Input ---
   const live = useRef<Stroke | null>(null);
-  const touchPan = useRef<{ id: number; x: number; y: number } | null>(null);
   const hold = useRef<{ timer: number; x: number; y: number } | null>(null);
   const holdFired = useRef(false);
 
@@ -240,15 +239,33 @@ function PageImpl(props: PageProps) {
   };
 
   const drawing = interactive && settings.tool !== 'hand';
+  const penOnly = !!settings.penOnly;
+
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el || !drawing || !penOnly) return;
+    const stop = (e: TouchEvent) => {
+      for (const t of Array.from(e.touches)) {
+        if ((t as Touch & { touchType?: string }).touchType === 'stylus') {
+          e.preventDefault();
+          return;
+        }
+      }
+    };
+    el.addEventListener('touchstart', stop, { passive: false });
+    el.addEventListener('touchmove', stop, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', stop);
+      el.removeEventListener('touchmove', stop);
+    };
+  }, [drawing, penOnly]);
 
   const onDown = (e: React.PointerEvent) => {
     if (!interactive) return;
     startHold(e);
     if (!drawing) return;
-    if (e.pointerType === 'touch' && settings.penOnly) {
-      touchPan.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
-      return;
-    }
+    // Pencil-only: fingers are left to the browser's native (momentum) scrolling.
+    if (e.pointerType === 'touch' && settings.penOnly) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     try {
@@ -272,18 +289,13 @@ function PageImpl(props: PageProps) {
       points: [pt],
       updatedAt: Date.now(),
       device: deviceId(),
+      by: deviceName(),
     };
     showLive(live.current);
   };
 
   const onMove = (e: React.PointerEvent) => {
     if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) > 6) cancelHold();
-    const pan = touchPan.current;
-    if (pan && pan.id === e.pointerId) {
-      scroller.current?.scrollBy(pan.x - e.clientX, pan.y - e.clientY);
-      touchPan.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
-      return;
-    }
     if (!drawing || e.buttons === 0) return;
     const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
     const evs = events.length ? events : [e.nativeEvent];
@@ -303,16 +315,13 @@ function PageImpl(props: PageProps) {
 
   const onUp = (e: React.PointerEvent) => {
     cancelHold();
-    if (touchPan.current?.id === e.pointerId) {
-      touchPan.current = null;
-      return;
-    }
+    if (e.pointerType === 'touch' && settings.penOnly) return;
     if (holdFired.current) return;
     if (settings.tool === 'note' && drawing && !(e.pointerType === 'touch' && settings.penOnly)) {
       const pt = toPt(e);
       const text = window.prompt('Note');
       if (text && text.trim()) {
-        const note: Note = { kind: 'note', id: newId(), page: pageNum, x: pt[0], y: pt[1], text, updatedAt: Date.now(), device: deviceId() };
+        const note: Note = { kind: 'note', id: newId(), page: pageNum, x: pt[0], y: pt[1], text, updatedAt: Date.now(), device: deviceId(), by: deviceName() };
         onUndoStack([{ ...note, deleted: true }]);
         apply([note]);
       }
@@ -326,7 +335,7 @@ function PageImpl(props: PageProps) {
     if (s.tool === 'highlighter' && settings.snapText !== false && textRuns.current) {
       const rects = snapToText(textRuns.current, s.points);
       if (rects) {
-        const h: Highlight = { kind: 'highlight', id: s.id, page: pageNum, color: s.color, rects, updatedAt: Date.now(), device: deviceId() };
+        const h: Highlight = { kind: 'highlight', id: s.id, page: pageNum, color: s.color, rects, updatedAt: Date.now(), device: deviceId(), by: deviceName() };
         onUndoStack([{ ...h, deleted: true }]);
         apply([h]);
         return;
@@ -366,15 +375,14 @@ function PageImpl(props: PageProps) {
         className="ink-layer"
         viewBox={`0 0 ${UNITS} ${H}`}
         preserveAspectRatio="none"
-        style={{ touchAction: drawing ? 'none' : 'auto', cursor: drawing ? 'crosshair' : 'default', pointerEvents: interactive ? 'auto' : 'none' }}
+        style={{ touchAction: drawing ? (penOnly ? 'pan-x pan-y' : 'none') : 'auto', cursor: drawing ? 'crosshair' : 'default', pointerEvents: interactive ? 'auto' : 'none' }}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
-        onPointerCancel={(e) => {
+        onPointerCancel={() => {
           cancelHold();
           live.current = null;
           showLive(null);
-          if (touchPan.current?.id === e.pointerId) touchPan.current = null;
         }}
         onContextMenu={(e) => {
           if (!interactive) return;
@@ -387,24 +395,42 @@ function PageImpl(props: PageProps) {
       </svg>
       {interactive &&
         notes.map((n) => (
-          <button key={n.id} className="note" style={{ left: n.x * cssWidth, top: n.y * cssHeight }} onClick={() => editNote(n)} title={n.text}>
+          <button key={n.id} className="note" style={{ left: n.x * cssWidth, top: n.y * cssHeight }} onClick={() => editNote(n)} title={n.by ? `${n.text}\n— ${n.by}` : n.text}>
+            {n.by && <span className="note-by" style={{ background: deviceColor(n.by) }} />}
             {n.text}
           </button>
         ))}
       {!interactive && notes.length > 0 && <div className="note-badge">{notes.length}</div>}
+      {interactive &&
+        settings.showSources &&
+        items.map((it) => {
+          if (!it.by) return null;
+          const [x, y] =
+            it.kind === 'stroke' ? [it.points[0][0], it.points[0][1]] : it.kind === 'highlight' ? [it.rects[0][0], it.rects[0][1]] : [it.x, it.y];
+          return (
+            <span key={'src' + it.id} className="source-tag" style={{ left: x * cssWidth, top: y * cssHeight, background: deviceColor(it.by) }}>
+              {it.by}
+            </span>
+          );
+        })}
       <div className="page-num">{pageNum}</div>
     </div>
   );
 }
 
 const Pen = memo(function Pen({ s, aspect }: { s: Stroke; aspect: number }) {
-  return <path d={penOutline(s, aspect)} fill={s.color} />;
+  return (
+    <path d={penOutline(s, aspect)} fill={s.color}>
+      {s.by && <title>{'Pen · ' + s.by}</title>}
+    </path>
+  );
 });
 
 const Mark = memo(function Mark({ item, aspect }: { item: Item; aspect: number }) {
   if (item.kind === 'highlight') {
     return (
       <g fill={item.color} fillOpacity={0.4}>
+        {item.by && <title>{'Highlight · ' + item.by}</title>}
         {item.rects.map(([x, y, w, h], i) => (
           <rect key={i} x={x * UNITS} y={y * UNITS * aspect} width={w * UNITS} height={h * UNITS * aspect} />
         ))}

@@ -13,6 +13,7 @@ export interface PenSettings {
   width: number; // fraction of page width
   penOnly: boolean; // fingers scroll, only Apple Pencil / stylus draws
   snapText?: boolean; // highlighter snaps to text (default on)
+  showSources?: boolean; // label each annotation with the device that made it
 }
 
 export type ViewMode = 'single' | 'continuous' | 'two' | 'grid';
@@ -208,12 +209,12 @@ export default function Viewer(props: Props) {
       if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
-        const mid = el.getBoundingClientRect().top + el.clientHeight * 0.35;
-        for (const p of el.querySelectorAll<HTMLElement>('[data-page]')) {
-          const r = p.getBoundingClientRect();
-          if (r.bottom >= mid) {
-            const n = Number(p.dataset.page);
-            setPage(n);
+        const r = el.getBoundingClientRect();
+        for (const fy of [0.35, 0.5, 0.2, 0.7]) {
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height * fy);
+          const p = hit?.closest<HTMLElement>('[data-page]');
+          if (p) {
+            setPage(Number(p.dataset.page));
             break;
           }
         }

@@ -13,6 +13,8 @@ interface Base {
   updatedAt: number;
   deleted?: boolean;
   device?: string;
+  /** Name of the device that created it, e.g. "iPad" or "Laptop". */
+  by?: string;
 }
 
 export interface Stroke extends Base {
@@ -61,6 +63,29 @@ export function deviceId(): string {
     localStorage.setItem('deviceId', id);
   }
   return id;
+}
+
+export function deviceName(): string {
+  const saved = localStorage.getItem('deviceName');
+  if (saved) return saved;
+  const ua = navigator.userAgent;
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad';
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/Android/.test(ua)) return 'Android';
+  if (/Windows/.test(ua)) return 'Laptop';
+  if (/Macintosh/.test(ua)) return 'Mac';
+  return 'Computer';
+}
+
+export function setDeviceName(name: string): void {
+  localStorage.setItem('deviceName', name.trim().slice(0, 24));
+}
+
+/** Stable color for a device name. */
+export function deviceColor(name: string): string {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return `hsl(${(h * 7) % 360} 65% 45%)`;
 }
 
 function newer(a: Item, b: Item): Item {

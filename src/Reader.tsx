@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DriveItem } from './drive';
-import { AuthError, download } from './drive';
+import { AuthError, download, setStarred } from './drive';
+import { THEME_LABEL, useTheme } from './theme';
 import type { Item, Tool } from './annotations';
 import { deviceId } from './annotations';
 import { useAnnotationSync } from './useAnnotationSync';
@@ -54,7 +55,11 @@ function loadJSON<T>(key: string, fallback: T): T {
 
 export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onClose: () => void; onError: (e: unknown) => void }) {
   const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
-  const { doc, status, apply } = useAnnotationSync(pdf);
+  const { doc, status, apply, incoming } = useAnnotationSync(pdf);
+  const theme = useTheme();
+  const [darkPages, setDarkPages] = useState(() => localStorage.getItem('darkPages') !== '0');
+  const [starred, setStarredState] = useState(!!pdf.starred);
+  const [toast, setToast] = useState<string | null>(null);
   const [settings, setSettings] = useState<PenSettings>(() =>
     loadJSON('pen', { tool: 'pen', color: COLORS[0], width: 0.0025, penOnly: false, snapText: true } as PenSettings),
   );
@@ -72,6 +77,39 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
 
   useEffect(() => localStorage.setItem('pen', JSON.stringify(settings)), [settings]);
   useEffect(() => localStorage.setItem('viewMode', mode), [mode]);
+  useEffect(() => localStorage.setItem('darkPages', darkPages ? '1' : '0'), [darkPages]);
+
+  // Turn on Pencil-only mode the first time an Apple Pencil / stylus is used.
+  useEffect(() => {
+    if (localStorage.getItem('penSeen')) return;
+    const onPen = (e: PointerEvent) => {
+      if (e.pointerType !== 'pen') return;
+      localStorage.setItem('penSeen', '1');
+      setSettings((s) => ({ ...s, penOnly: true }));
+      setToast('Apple Pencil detected: fingers now scroll, the Pencil draws');
+      window.removeEventListener('pointerdown', onPen, true);
+    };
+    window.addEventListener('pointerdown', onPen, true);
+    return () => window.removeEventListener('pointerdown', onPen, true);
+  }, []);
+
+  useEffect(() => {
+    if (incoming) setToast(`${incoming.count} ${incoming.count === 1 ? 'change' : 'changes'} from ${incoming.from}`);
+  }, [incoming]);
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const toggleStar = () => {
+    const next = !starred;
+    setStarredState(next);
+    setStarred(pdf.id, next).catch((e) => {
+      setStarredState(!next);
+      onError(e);
+    });
+  };
 
   useEffect(() => {
     setBytes(null);
@@ -276,13 +314,43 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
           </button>
         </div>
 
+        <button
+          className={'icon-btn star' + (starred ? ' on' : '')}
+          onClick={toggleStar}
+          title={starred ? 'Remove from favourites' : 'Add to favourites'}
+          aria-label="Favourite"
+        >
+          <Icon name="star" filled={starred} />
+        </button>
+        <button
+          className={'icon-btn' + (settings.showSources ? ' active' : '')}
+          onClick={() => setSettings((s) => ({ ...s, showSources: !s.showSources }))}
+          title="Show which device made each annotation"
+          aria-label="Show annotation sources"
+        >
+          <Icon name="tag" />
+        </button>
+        {theme.resolved === 'dark' && (
+          <button
+            className={'icon-btn' + (darkPages ? ' active' : '')}
+            onClick={() => setDarkPages((d) => !d)}
+            title="Dark pages (night reading)"
+            aria-label="Dark pages"
+          >
+            <Icon name="invert" />
+          </button>
+        )}
+        <button className="icon-btn" onClick={theme.cycle} title={THEME_LABEL[theme.mode]} aria-label={THEME_LABEL[theme.mode]}>
+          <Icon name={theme.mode === 'system' ? 'auto' : theme.mode === 'dark' ? 'moon' : 'sun'} />
+        </button>
         <button className="btn" onClick={onExport} disabled={!bytes || !doc} title="Download a PDF with annotations baked in">
           <Icon name="download" size={18} />
           <span className="label">Export</span>
         </button>
       </header>
 
-      <main className="stage">
+      <main className={'stage' + (theme.resolved === 'dark' && darkPages ? ' dark-pages' : '')}>
+        {toast && <div className="toast">{toast}</div>}
         {bytes && doc ? (
           <Viewer
             bytes={bytes}

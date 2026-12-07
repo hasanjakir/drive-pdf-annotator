@@ -12,6 +12,7 @@ export interface DriveItem {
   modifiedTime?: string;
   version?: string;
   parents?: string[];
+  starred?: boolean;
 }
 
 export const FOLDER_MIME = 'application/vnd.google-apps.folder';
@@ -39,7 +40,7 @@ export async function listFolder(folderId: string): Promise<DriveItem[]> {
   do {
     const params = new URLSearchParams({
       q: `'${q(folderId)}' in parents and trashed = false and (mimeType = '${FOLDER_MIME}' or mimeType = 'application/pdf')`,
-      fields: 'nextPageToken, files(id, name, mimeType, modifiedTime)',
+      fields: 'nextPageToken, files(id, name, mimeType, modifiedTime, starred)',
       orderBy: 'folder,name',
       pageSize: '200',
       supportsAllDrives: 'true',
@@ -55,7 +56,7 @@ export async function listFolder(folderId: string): Promise<DriveItem[]> {
 
 export async function getMeta(fileId: string): Promise<DriveItem> {
   const params = new URLSearchParams({
-    fields: 'id, name, mimeType, modifiedTime, version, parents',
+    fields: 'id, name, mimeType, modifiedTime, version, parents, starred',
     supportsAllDrives: 'true',
   });
   return (await api(`${API}/files/${encodeURIComponent(fileId)}?${params}`)).json();
@@ -81,7 +82,7 @@ export async function findSidecar(pdfId: string): Promise<DriveItem | null> {
 export async function searchPdfs(text: string): Promise<DriveItem[]> {
   const params = new URLSearchParams({
     q: `mimeType = 'application/pdf' and trashed = false` + (text ? ` and name contains '${q(text)}'` : ''),
-    fields: 'files(id, name, mimeType, modifiedTime)',
+    fields: 'files(id, name, mimeType, modifiedTime, starred)',
     pageSize: '50',
     supportsAllDrives: 'true',
     includeItemsFromAllDrives: 'true',
@@ -174,4 +175,34 @@ export async function updateSidecar(fileId: string, body: string): Promise<Drive
 
 export async function downloadText(fileId: string): Promise<string> {
   return (await api(`${API}/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`)).text();
+}
+
+/** Starred PDFs: Drive's own star, so favourites are the same on every device (and in Drive). */
+export async function listStarred(): Promise<DriveItem[]> {
+  const params = new URLSearchParams({
+    q: `mimeType = 'application/pdf' and starred = true and trashed = false`,
+    fields: 'files(id, name, mimeType, modifiedTime, starred)',
+    pageSize: '200',
+    orderBy: 'viewedByMeTime desc',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+  return (await (await api(`${API}/files?${params}`)).json()).files;
+}
+
+export async function setStarred(fileId: string, starred: boolean): Promise<void> {
+  await api(`${API}/files/${encodeURIComponent(fileId)}?supportsAllDrives=true&fields=id`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ starred }),
+  });
+}
+
+/** Records an open so "Recent" is shared between devices. */
+export async function markViewed(fileId: string): Promise<void> {
+  await api(`${API}/files/${encodeURIComponent(fileId)}?supportsAllDrives=true&fields=id`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ viewedByMeTime: new Date().toISOString() }),
+  }).catch(() => {});
 }

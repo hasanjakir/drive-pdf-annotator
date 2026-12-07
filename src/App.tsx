@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { clientIdConfigured, consumeRedirect, getToken, hasSignedInBefore, signIn, signOut } from './auth';
 import type { DriveItem } from './drive';
-import { AuthError, FOLDER_MIME, getMeta, listComputers, listFolder, searchPdfs } from './drive';
+import { AuthError, FOLDER_MIME, getMeta, listComputers, listFolder, listStarred, markViewed, searchPdfs, setStarred } from './drive';
+import { deviceName, setDeviceName } from './annotations';
+import { THEME_LABEL, useTheme } from './theme';
 import Reader from './Reader';
 import { Icon } from './icons';
 
@@ -13,6 +15,12 @@ interface Crumb {
 }
 
 const COMPUTERS = '__computers';
+const STARRED = '__starred';
+const RECENT = '__recent';
+
+function openCounts(): Record<string, number> {
+  return loadJSON<Record<string, number>>('openCounts', {});
+}
 
 function loadJSON<T>(key: string, fallback: T): T {
   try {
@@ -98,6 +106,10 @@ function Main({ onError, onSignOut }: { onError: (e: unknown) => void; onSignOut
       return;
     }
     localStorage.setItem('lastOpen', openId);
+    const counts = openCounts();
+    counts[openId] = (counts[openId] ?? 0) + 1;
+    localStorage.setItem('openCounts', JSON.stringify(counts));
+    void markViewed(openId).catch(() => {});
     getMeta(openId).then(setOpen, (e) => {
       setOpenId(null);
       onError(e);
@@ -125,6 +137,12 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
   useEffect(() => {
     setItems(null);
     if (current.id === COMPUTERS) listComputers().then(setItems, onError);
+    else if (current.id === RECENT) searchPdfs('').then(setItems, onError);
+    else if (current.id === STARRED)
+      listStarred().then((list) => {
+        const c = openCounts();
+        setItems([...list].sort((a, b) => (c[b.id] ?? 0) - (c[a.id] ?? 0)));
+      }, onError);
     else listFolder(current.id).then(setItems, onError);
   }, [current.id, onError]);
 
@@ -154,6 +172,24 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
   const isHome = home.length > 0 && home[home.length - 1].id === current.id;
 
   const isComputers = current.id === COMPUTERS;
+  const isVirtual = current.id === COMPUTERS || current.id === STARRED || current.id === RECENT;
+  const theme = useTheme();
+  const [devName, setDevName] = useState(deviceName());
+  const [stars, setStars] = useState<Record<string, boolean>>({});
+  const isStarred = (f: DriveItem) => stars[f.id] ?? !!f.starred;
+  const toggleStar = (f: DriveItem) => {
+    const next = !isStarred(f);
+    setStars((m) => ({ ...m, [f.id]: next }));
+    setStarred(f.id, next).catch((e) => {
+      setStars((m) => ({ ...m, [f.id]: !next }));
+      onError(e);
+    });
+  };
+  const nav = (id: string, name: string, icon: Parameters<typeof Icon>[0]['name']) => (
+    <button className={'nav' + (path[0]?.id === id && !search ? ' active' : '')} onClick={() => goTo([{ id, name }])}>
+      <Icon name={icon} size={18} /> {name}
+    </button>
+  );
   return (
     <div className="browser">
       <aside className="sidebar">
@@ -163,18 +199,33 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
           </span>
           PDF Annotator
         </div>
-        <button className={'nav' + (path[0]?.id === 'root' && !search ? ' active' : '')} onClick={() => goTo([{ id: 'root', name: 'My Drive' }])}>
-          <Icon name="drive" size={18} /> My Drive
-        </button>
-        <button className={'nav' + (path[0]?.id === COMPUTERS && !search ? ' active' : '')} onClick={() => goTo([{ id: COMPUTERS, name: 'Computers' }])}>
-          <Icon name="monitor" size={18} /> Computers
-        </button>
+        {nav(STARRED, 'Starred', 'star')}
+        {nav(RECENT, 'Recent', 'clock')}
+        <div className="nav-sep" />
+        {nav('root', 'My Drive', 'drive')}
+        {nav(COMPUTERS, 'Computers', 'monitor')}
         {home.length > 0 && (
           <button className={'nav' + (isHome && !search ? ' active' : '')} onClick={() => goTo(home)}>
-            <Icon name="star" size={18} /> {home[home.length - 1].name}
+            <Icon name="folder" size={18} /> {home[home.length - 1].name}
           </button>
         )}
         <div className="spacer" />
+        <button
+          className="nav"
+          title="Name shown on annotations made on this device"
+          onClick={() => {
+            const n = window.prompt('Name for this device (shown on its annotations)', devName);
+            if (n && n.trim()) {
+              setDeviceName(n);
+              setDevName(deviceName());
+            }
+          }}
+        >
+          <Icon name="edit" size={18} /> This device: {devName}
+        </button>
+        <button className="nav" onClick={theme.cycle} title={THEME_LABEL[theme.mode]}>
+          <Icon name={theme.mode === 'system' ? 'auto' : theme.mode === 'dark' ? 'moon' : 'sun'} size={18} /> {THEME_LABEL[theme.mode].replace('Theme: ', 'Theme: ')}
+        </button>
         <button className="nav" onClick={onSignOut}>
           <Icon name="logout" size={18} /> Sign out
         </button>
@@ -195,7 +246,7 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
             <Icon name="search" size={16} />
             <input type="search" placeholder="Search all PDFs" value={search} onChange={(e) => setSearch(e.target.value)} />
           </label>
-          {!isComputers && (
+          {!isVirtual && (
             <button
               className={'btn' + (isHome ? ' on' : '')}
               onClick={() => {
@@ -216,7 +267,15 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
             {isComputers && !search ? 'Finding your computers…' : 'Loading…'}
           </div>
         )}
-        {shown && shown.length === 0 && <div className="center muted">{results ? 'No PDFs match your search.' : 'No folders or PDFs here.'}</div>}
+        {shown && shown.length === 0 && (
+          <div className="center muted">
+            {results
+              ? 'No PDFs match your search.'
+              : current.id === STARRED
+                ? 'No favourites yet. Tap the ☆ next to a PDF to add it here.'
+                : 'No folders or PDFs here.'}
+          </div>
+        )}
         <ul className="files">
           {shown?.map((f) => {
             const folder = f.mimeType === FOLDER_MIME;
@@ -229,6 +288,16 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
                   <span className="name">{f.name}</span>
                   {f.modifiedTime && <span className="muted date">{new Date(f.modifiedTime).toLocaleDateString()}</span>}
                 </button>
+                {!folder && (
+                  <button
+                    className={'icon-btn star' + (isStarred(f) ? ' on' : '')}
+                    onClick={() => toggleStar(f)}
+                    title={isStarred(f) ? 'Remove from favourites' : 'Add to favourites'}
+                    aria-label="Favourite"
+                  >
+                    <Icon name="star" size={18} filled={isStarred(f)} />
+                  </button>
+                )}
               </li>
             );
           })}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AnnotationDoc, Item } from './annotations';
-import { emptyDoc, hasNewerThan, merge, parseDoc } from './annotations';
+import { deviceId, emptyDoc, hasNewerThan, merge, parseDoc } from './annotations';
 import type { DriveItem } from './drive';
 import { AuthError, createSidecar, downloadText, findSidecar, getMeta, updateSidecar } from './drive';
 
@@ -23,6 +23,8 @@ export function useAnnotationSync(pdf: DriveItem | null) {
   const [doc, setDoc] = useState<AnnotationDoc | null>(null);
   const [status, setStatus] = useState<SyncStatus>('loading');
   const [lastSync, setLastSync] = useState<number | null>(null);
+  /** Latest batch of changes received from another device. */
+  const [incoming, setIncoming] = useState<{ count: number; from: string; at: number } | null>(null);
 
   const docRef = useRef<AnnotationDoc | null>(null);
   const sidecarRef = useRef<DriveItem | null>(null);
@@ -31,6 +33,7 @@ export function useAnnotationSync(pdf: DriveItem | null) {
   const busyRef = useRef(false);
   const timerRef = useRef<number | null>(null);
   const pdfRef = useRef<DriveItem | null>(pdf);
+  const loadedRef = useRef(false);
   const saveRef = useRef<() => Promise<void>>(async () => {});
 
   const publish = useCallback((d: AnnotationDoc) => {
@@ -69,7 +72,18 @@ export function useAnnotationSync(pdf: DriveItem | null) {
     const remote = parseDoc(await downloadText(meta.id), pdfItem.id);
     versionRef.current = meta.version ?? null;
     if (pdfRef.current?.id !== pdfItem.id || !docRef.current) return null;
-    publish(merge(docRef.current, remote));
+    const before = docRef.current;
+    const me = deviceId();
+    const fresh = Object.values(remote.items).filter((it) => {
+      const mine = before.items[it.id];
+      return it.device !== me && (!mine || it.updatedAt > mine.updatedAt);
+    });
+    publish(merge(before, remote));
+    if (fresh.length && versionRef.current !== null && loadedRef.current) {
+      const names = [...new Set(fresh.map((it) => it.by).filter(Boolean))];
+      setIncoming({ count: fresh.length, from: names.join(', ') || 'another device', at: Date.now() });
+    }
+    loadedRef.current = true;
     return remote;
   }, [publish]);
 
@@ -132,6 +146,7 @@ export function useAnnotationSync(pdf: DriveItem | null) {
     versionRef.current = null;
     dirtyRef.current = false;
     docRef.current = null;
+    loadedRef.current = false;
     setDoc(null);
     if (!pdf) return;
     setStatus('loading');
@@ -143,6 +158,7 @@ export function useAnnotationSync(pdf: DriveItem | null) {
     (async () => {
       try {
         const remote = await pull();
+        loadedRef.current = true;
         if (cancelled) return;
         setLastSync(Date.now());
         setStatus('synced');
@@ -190,5 +206,5 @@ export function useAnnotationSync(pdf: DriveItem | null) {
     [publish, scheduleSave],
   );
 
-  return { doc, status, lastSync, apply, saveNow: save };
+  return { doc, status, lastSync, incoming, apply, saveNow: save };
 }
