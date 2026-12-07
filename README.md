@@ -14,6 +14,7 @@ with annotations synced between devices within a few seconds.
 - Shapes (line, arrow, rectangle, ellipse; Shift to constrain) and lasso select to move or delete annotations.
 - Reopens each PDF at the last page read, on any device. Recently opened PDFs are cached for instant/offline opening.
 - Pen width is constant by default; Pencil pressure sensitivity is an optional toggle.
+- Sign: draw or type a signature, place/move/resize it, and save a signed copy to Drive with signatures burned into the page content.
 - "Pencil only" mode: fingers scroll, only the Pencil/stylus draws (palm rejection).
 - Your PDFs are never modified. Annotations live in a small sidecar file next to each PDF
   (`<name>.pdf.annotations.json`), so they never conflict with the PDF itself.

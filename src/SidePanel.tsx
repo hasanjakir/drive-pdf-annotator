@@ -201,18 +201,41 @@ function Outline({ pdf, goTo, page }: { pdf: PDFDocumentProxy | null; goTo: (p: 
 
   if (!nodes) return <p className="side-empty">Loading…</p>;
   if (!nodes.length) return <p className="side-empty">This PDF has no table of contents. Bookmarks work for any PDF.</p>;
-  const render = (list: OutlineNode[], depth: number) => (
-    <ul className="side-list outline">
-      {list.map((n, i) => (
-        <li key={i}>
-          <button className={'row' + (n.page === page ? ' here' : '')} style={{ paddingLeft: 8 + depth * 14 }} onClick={() => n.page && goTo(n.page)} disabled={!n.page}>
-            <span className="grow">{n.title}</span>
-            {n.page && <span className="muted">{n.page}</span>}
-          </button>
-          {n.items.length > 0 && render(n.items, depth + 1)}
-        </li>
+  return (
+    <ul className="toc">
+      {nodes.map((n, i) => (
+        <TocNode key={i} node={n} depth={0} goTo={goTo} page={page} />
       ))}
     </ul>
   );
-  return render(nodes, 0);
+}
+
+function TocNode({ node, depth, goTo, page }: { node: OutlineNode; depth: number; goTo: (p: number) => void; page: number }) {
+  const [open, setOpen] = useState(depth === 0 && node.items.length <= 12);
+  const hasKids = node.items.length > 0;
+  return (
+    <li>
+      <div className={'toc-row' + (node.page === page ? ' here' : '')} style={{ paddingLeft: 4 + depth * 16 }}>
+        <button
+          className={'toc-toggle' + (hasKids ? '' : ' empty')}
+          onClick={() => hasKids && setOpen(!open)}
+          aria-label={open ? 'Collapse' : 'Expand'}
+          tabIndex={hasKids ? 0 : -1}
+        >
+          {hasKids && <span className={'chev' + (open ? ' open' : '')}>›</span>}
+        </button>
+        <button className="toc-title" onClick={() => (node.page ? goTo(node.page) : hasKids && setOpen(!open))} title={node.title}>
+          {node.title}
+        </button>
+        {node.page && <span className="toc-page">{node.page}</span>}
+      </div>
+      {hasKids && open && (
+        <ul className="toc">
+          {node.items.map((c, i) => (
+            <TocNode key={i} node={c} depth={depth + 1} goTo={goTo} page={page} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
 }

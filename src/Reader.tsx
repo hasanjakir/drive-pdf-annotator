@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DriveItem } from './drive';
-import { AuthError, setStarred } from './drive';
+import { AuthError, setStarred, uploadPdf } from './drive';
+import SignaturePad, { savedSignature } from './SignaturePad';
 import { loadPdf } from './offline';
 import SidePanel from './SidePanel';
 import type { PanelTab, SearchResult } from './SidePanel';
@@ -43,6 +44,7 @@ const TOOLS: [Tool, IconName, string][] = [
   ['note', 'note', 'Text note (N)'],
   ['shape', 'shapes', 'Shapes (S)'],
   ['lasso', 'lasso', 'Lasso select (V)'],
+  ['sign', 'signature', 'Sign'],
 ];
 
 const SHAPES: [ShapeKind, IconName, string][] = [
@@ -68,7 +70,19 @@ function loadJSON<T>(key: string, fallback: T): T {
   }
 }
 
-export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onClose: () => void; onError: (e: unknown) => void }) {
+export default function Reader({
+  pdf,
+  onClose,
+  onError,
+  onOpenFile,
+}: {
+  pdf: DriveItem;
+  onClose: () => void;
+  onError: (e: unknown) => void;
+  onOpenFile: (id: string) => void;
+}) {
+  const [sigPad, setSigPad] = useState(false);
+  const [signDialog, setSignDialog] = useState(false);
   const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
   const { doc, status, apply, incoming, setPosition } = useAnnotationSync(pdf);
   const [offlineCopy, setOfflineCopy] = useState(false);
@@ -434,6 +448,19 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
               <div className="seg swatches">{swatches()}</div>
             </>
           )}
+          {settings.tool === 'sign' && (
+            <>
+              <div className="sep" />
+              <button className="btn" onClick={() => setSigPad(true)} title="Draw or type a new signature">
+                <Icon name="edit" size={16} />
+                <span className="label">{savedSignature() ? 'Change signature' : 'Create signature'}</span>
+              </button>
+              <button className="btn primary" onClick={() => setSignDialog(true)} title="Save a copy with signatures burned in">
+                <Icon name="download" size={16} />
+                <span className="label">Save signed copy</span>
+              </button>
+            </>
+          )}
           {settings.tool === 'pen' && (
             <button
               className={'icon-btn' + (settings.pressure ? ' active' : '')}
@@ -555,6 +582,7 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
             onTurn={(d) => goTo(page + d)}
             onPdf={setPdfDoc}
             hits={shownHits}
+            onNeedSignature={() => setSigPad(true)}
             activeHit={panel === 'search' ? activeHit : null}
           />
         ) : (
@@ -608,6 +636,26 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
       </main>
       </div>
 
+      {sigPad && (
+        <SignaturePad
+          onCancel={() => setSigPad(false)}
+          onDone={() => {
+            setSigPad(false);
+            setTool('sign');
+            setToast('Signature saved. Tap a page to place it.');
+          }}
+        />
+      )}
+      {signDialog && bytes && doc && (
+        <SignCopyDialog
+          pdf={pdf}
+          bytes={bytes}
+          doc={doc}
+          onClose={() => setSignDialog(false)}
+          onOpen={onOpenFile}
+          onError={onError}
+        />
+      )}
       {paletteAt && (
         <div className="palette-backdrop" onPointerDown={() => setPalette(null)}>
           <div
@@ -631,6 +679,98 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function SignCopyDialog({
+  pdf,
+  bytes,
+  doc,
+  onClose,
+  onOpen,
+  onError,
+}: {
+  pdf: DriveItem;
+  bytes: ArrayBuffer;
+  doc: import('./annotations').AnnotationDoc;
+  onClose: () => void;
+  onOpen: (id: string) => void;
+  onError: (e: unknown) => void;
+}) {
+  const [includeAll, setIncludeAll] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<DriveItem | null>(null);
+  const sigCount = Object.values(doc.items).filter((i) => i.kind === 'signature' && !i.deleted).length;
+  const name = pdf.name.replace(/\.pdf$/i, '') + ' (signed).pdf';
+
+  const create = async () => {
+    setBusy(true);
+    try {
+      const items = Object.fromEntries(
+        Object.entries(doc.items).filter(([, i]) => !i.deleted && (includeAll ? i.kind !== 'bookmark' : i.kind === 'signature')),
+      );
+      const out = await exportAnnotated(bytes, { ...doc, items });
+      let file: DriveItem;
+      try {
+        file = await uploadPdf(name, pdf.parents, out);
+      } catch (e) {
+        if (e instanceof AuthError) throw e;
+        file = await uploadPdf(name, undefined, out); // folder not writable: save to My Drive
+      }
+      setDone(file);
+    } catch (e) {
+      onError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onPointerDown={onClose}>
+      <div className="modal" onPointerDown={(e) => e.stopPropagation()}>
+        <h3>Save signed copy</h3>
+        {done ? (
+          <>
+            <p>
+              Saved <b>{done.name}</b> in Google Drive{pdf.parents ? ', next to the original' : ''}. The original PDF is unchanged.
+            </p>
+            <div className="modal-actions">
+              <div className="spacer" />
+              <button className="btn" onClick={onClose}>
+                Close
+              </button>
+              <button className="btn primary" onClick={() => onOpen(done.id)}>
+                Open signed copy
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p>
+              Creates <b>{name}</b> in Google Drive with {sigCount === 1 ? 'your signature' : `${sigCount} signatures`} drawn into the page itself, not as an annotation, so it can't
+              be moved or deleted in readers like this one, Acrobat or Preview. The original stays as it is.
+            </p>
+            <label className="check">
+              <input type="checkbox" checked={includeAll} onChange={(e) => setIncludeAll(e.target.checked)} />
+              <span>Also burn in my other annotations (ink, highlights, notes, shapes)</span>
+            </label>
+            <p className="notice">
+              Burned-in signatures can't be removed as an annotation, but anyone with a full PDF editor can still change any PDF. For legally binding, tamper-evident signing you'd
+              need a certificate-based digital signature, which I can add later.
+            </p>
+            <div className="modal-actions">
+              <div className="spacer" />
+              <button className="btn" onClick={onClose}>
+                Cancel
+              </button>
+              <button className="btn primary" onClick={create} disabled={busy || sigCount === 0}>
+                {busy ? 'Saving…' : sigCount === 0 ? 'Place a signature first' : 'Save signed copy'}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 }

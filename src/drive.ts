@@ -206,3 +206,20 @@ export async function markViewed(fileId: string): Promise<void> {
     body: JSON.stringify({ viewedByMeTime: new Date().toISOString() }),
   }).catch(() => {});
 }
+
+/** Uploads a new PDF into the given folder(s). */
+export async function uploadPdf(name: string, parents: string[] | undefined, bytes: Uint8Array): Promise<DriveItem> {
+  const boundary = 'b' + Math.random().toString(36).slice(2);
+  const meta = JSON.stringify({ name, mimeType: 'application/pdf', parents });
+  const body = new Blob([
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: application/pdf\r\n\r\n`,
+    bytes as BlobPart,
+    `\r\n--${boundary}--`,
+  ]);
+  const res = await api(`${UPLOAD}/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,modifiedTime,version,parents,starred`, {
+    method: 'POST',
+    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+    body,
+  });
+  return res.json();
+}

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { AnnotationDoc, Item, ShapeKind, Tool } from './annotations';
-import Page from './Page';
+import Page, { renderBase } from './Page';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -45,13 +45,14 @@ interface Props {
   onPdf?: (pdf: pdfjs.PDFDocumentProxy | null) => void;
   hits?: Map<number, [number, number, number, number][]>;
   activeHit?: { page: number; index: number } | null;
+  onNeedSignature?: () => void;
 }
 
 const EMPTY: Item[] = [];
 const GAP = 16;
 
 export default function Viewer(props: Props) {
-  const { bytes, doc, apply, settings, zoom, setZoom, mode, setMode, page, setPage, jump, onPageCount, onUndoStack, onPalette, onTurn, onPdf, hits, activeHit } = props;
+  const { bytes, doc, apply, settings, zoom, setZoom, mode, setMode, page, setPage, jump, onPageCount, onUndoStack, onPalette, onTurn, onPdf, hits, activeHit, onNeedSignature } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [pdf, setPdf] = useState<pdfjs.PDFDocumentProxy | null>(null);
   const [aspects, setAspects] = useState<number[]>([]);
@@ -210,7 +211,7 @@ export default function Viewer(props: Props) {
     let lastTurn = 0;
     const turn = (d: number) => {
       const now = Date.now();
-      if (now - lastTurn < 450) return;
+      if (now - lastTurn < 220) return;
       lastTurn = now;
       acc = 0;
       turnRef.current(d);
@@ -236,7 +237,7 @@ export default function Viewer(props: Props) {
         e.preventDefault();
         acc += dy;
       }
-      if (Math.abs(acc) > 60) turn(acc > 0 ? 1 : -1);
+      if (Math.abs(acc) > 40) turn(acc > 0 ? 1 : -1);
     };
     let start: { x: number; y: number; t: number } | null = null;
     const onTouchStart = (e: TouchEvent) => {
@@ -262,6 +263,23 @@ export default function Viewer(props: Props) {
       el.removeEventListener('touchend', onTouchEnd);
     };
   }, [mode]);
+
+  // Single-page mode: render the next and previous pages in the background so turning is instant.
+  useEffect(() => {
+    if (!pdf || mode !== 'single') return;
+    const dpr = window.devicePixelRatio || 1;
+    let cancelled = false;
+    const t = window.setTimeout(async () => {
+      for (const n of [page + 1, page - 1, page + 2]) {
+        if (cancelled || n < 1 || n > pdf.numPages) continue;
+        await renderBase(pdf, n, cssWidth, dpr, () => cancelled);
+      }
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [pdf, mode, page, cssWidth]);
 
   // Button/keyboard zoom anchors at the centre.
   useEffect(() => {
@@ -330,6 +348,7 @@ export default function Viewer(props: Props) {
     onUndoStack,
     onPalette,
     hits: hits?.get(n),
+    onNeedSignature,
     activeHit: activeHit && activeHit.page === n ? activeHit.index : undefined,
     onSelect:
       mode === 'grid'

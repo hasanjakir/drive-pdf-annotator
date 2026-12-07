@@ -45,6 +45,9 @@ export async function exportAnnotated(bytes: ArrayBuffer, doc: AnnotationDoc): P
           blendMode: BlendMode.Multiply,
         });
       }
+    } else if (item.kind === 'signature') {
+      const png = await pdf.embedPng(item.src);
+      page.drawImage(png, { x: X(item.x), y: Y(item.y + item.h), width: item.w * box.width, height: item.h * box.height });
     } else if (item.kind === 'shape') {
       const color = hexToRgb(item.color);
       const thickness = item.width * box.width;

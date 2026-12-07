@@ -2,7 +2,7 @@
 // Deletion is a tombstone (deleted: true), so merging two copies is a simple
 // "newest version of each id wins" and never loses another device's work.
 
-export type Tool = 'pen' | 'highlighter' | 'eraser' | 'note' | 'hand' | 'lasso' | 'shape';
+export type Tool = 'pen' | 'highlighter' | 'eraser' | 'note' | 'hand' | 'lasso' | 'shape' | 'sign';
 export type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse';
 
 /** x, y are fractions (0..1) of the page width/height; p is pen pressure. */
@@ -59,7 +59,17 @@ export interface Bookmark extends Base {
   title: string;
 }
 
-export type Item = Stroke | Note | Highlight | Shape | Bookmark;
+/** Signature image placed on a page. x, y, w, h are page fractions; src is a PNG data URL. */
+export interface Signature extends Base {
+  kind: 'signature';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  src: string;
+}
+
+export type Item = Stroke | Note | Highlight | Shape | Bookmark | Signature;
 
 /** Last reading position, shared between devices (newest wins). */
 export interface Position {
@@ -230,6 +240,8 @@ export function hitTest(doc: AnnotationDoc, page: number, x: number, y: number, 
       if (shapeDistance(item, x, y, aspect) <= radius + item.width / 2) hits.push(item.id);
     } else if (item.kind === 'bookmark') {
       continue;
+    } else if (item.kind === 'signature') {
+      if (x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h) hits.push(item.id);
     } else if (item.kind === 'highlight') {
       const r = radius;
       if (item.rects.some(([rx, ry, rw, rh]) => x >= rx - r && x <= rx + rw + r && y * aspect >= (ry - r) * aspect && y <= ry + rh + r / aspect))
@@ -282,6 +294,12 @@ export function itemPoints(it: Item): [number, number][] {
       ];
     case 'note':
       return [[it.x, it.y]];
+    case 'signature':
+      return [
+        [it.x, it.y],
+        [it.x + it.w, it.y + it.h],
+        [it.x + it.w / 2, it.y + it.h / 2],
+      ];
     default:
       return [];
   }
@@ -297,6 +315,7 @@ export function moveItem(it: Item, dx: number, dy: number): Item {
     case 'shape':
       return { ...it, x1: it.x1 + dx, y1: it.y1 + dy, x2: it.x2 + dx, y2: it.y2 + dy };
     case 'note':
+    case 'signature':
       return { ...it, x: it.x + dx, y: it.y + dy };
     default:
       return it;

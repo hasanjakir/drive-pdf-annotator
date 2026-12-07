@@ -125,7 +125,7 @@ function Main({ onError, onSignOut }: { onError: (e: unknown) => void; onSignOut
     );
   }, [openId, onError]);
 
-  if (openId && open) return <Reader pdf={open} onClose={() => setOpenId(null)} onError={onError} />;
+  if (openId && open) return <Reader key={open.id} pdf={open} onClose={() => setOpenId(null)} onError={onError} onOpenFile={setOpenId} />;
   if (openId)
     return (
       <div className="center muted">

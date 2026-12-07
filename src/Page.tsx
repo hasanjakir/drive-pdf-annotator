@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type { AnnotationDoc, Highlight, Item, Note, Pt, Shape, Stroke } from './annotations';
+import type { AnnotationDoc, Highlight, Item, Note, Pt, Shape, Signature, Stroke } from './annotations';
+import { savedSignature } from './SignaturePad';
 import { deviceColor, deviceId, deviceName, hitTest, itemPoints, moveItem, newId, pointInPolygon } from './annotations';
 import { arrowHead } from './exportPdf';
 import { UNITS, penOutline, polyline } from './ink';
@@ -10,6 +11,78 @@ import type { PenSettings } from './Viewer';
 
 /** Max pixels for the whole-page bitmap (~16 MB). Detail above that is rendered for the visible area only. */
 const BASE_MAX_PX = 4_000_000;
+/** Recently rendered page bitmaps, so turning back and forth is instant. Kept small to save memory. */
+const CACHE_SIZE = 4;
+const bitmapCache = new Map<string, HTMLCanvasElement>();
+const cachedCanvases = new Set<HTMLCanvasElement>();
+
+function baseScaleFor(w: number, h: number, cssWidth: number, dpr: number) {
+  return Math.min((cssWidth / w) * dpr, Math.sqrt(BASE_MAX_PX / (w * h)));
+}
+
+function releaseCanvases(holder: HTMLElement) {
+  for (const c of Array.from(holder.querySelectorAll('canvas'))) {
+    if (!cachedCanvases.has(c)) c.width = c.height = 0;
+  }
+  holder.replaceChildren();
+}
+
+function remember(key: string, c: HTMLCanvasElement) {
+  bitmapCache.delete(key);
+  bitmapCache.set(key, c);
+  cachedCanvases.add(c);
+  while (bitmapCache.size > CACHE_SIZE) {
+    const [k, old] = bitmapCache.entries().next().value!;
+    bitmapCache.delete(k);
+    cachedCanvases.delete(old);
+    if (!old.isConnected) old.width = old.height = 0;
+  }
+}
+
+const inflight = new Map<string, Promise<HTMLCanvasElement | null>>();
+
+/** Renders (or fetches from cache) the whole-page bitmap for a page at a given CSS width. */
+export async function renderBase(
+  pdf: PDFDocumentProxy,
+  pageNum: number,
+  cssWidth: number,
+  dpr: number,
+  isCancelled: () => boolean = () => false,
+): Promise<HTMLCanvasElement | null> {
+  const page = await pdf.getPage(pageNum);
+  const vp1 = page.getViewport({ scale: 1 });
+  const scale = baseScaleFor(vp1.width, vp1.height, cssWidth, dpr);
+  const key = `${pdf.fingerprints[0]}:${pageNum}:${scale.toFixed(3)}`;
+  const hit = bitmapCache.get(key);
+  if (hit) {
+    remember(key, hit);
+    return hit;
+  }
+  const running = inflight.get(key);
+  if (running) return running;
+  const job = (async () => {
+    if (isCancelled()) return null;
+    const vp = page.getViewport({ scale });
+    const c = document.createElement('canvas');
+    c.width = Math.floor(vp.width);
+    c.height = Math.floor(vp.height);
+    try {
+      await page.render({ canvas: c, viewport: vp }).promise;
+    } catch {
+      c.width = c.height = 0;
+      return null;
+    }
+    remember(key, c);
+    return c;
+  })();
+  inflight.set(key, job);
+  try {
+    return await job;
+  } finally {
+    inflight.delete(key);
+  }
+}
+
 /** Max pixels for the visible-area detail bitmap. */
 const DETAIL_MAX_PX = 9_000_000;
 const HOLD_MS = 500;
@@ -31,10 +104,12 @@ export interface PageProps {
   /** Search matches on this page, as [x, y, w, h] page fractions. */
   hits?: [number, number, number, number][];
   activeHit?: number;
+  /** Called when the sign tool is used before a signature exists. */
+  onNeedSignature?: () => void;
 }
 
 function PageImpl(props: PageProps) {
-  const { pdf, pageNum, cssWidth, aspect, items, getDoc, apply, settings, interactive, scroller, onUndoStack, onPalette, onSelect, hits, activeHit } = props;
+  const { pdf, pageNum, cssWidth, aspect, items, getDoc, apply, settings, interactive, scroller, onUndoStack, onPalette, onSelect, hits, activeHit, onNeedSignature } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const baseHolder = useRef<HTMLDivElement>(null);
   const detailHolder = useRef<HTMLDivElement>(null);
@@ -55,53 +130,38 @@ function PageImpl(props: PageProps) {
     return () => io.disconnect();
   }, [scroller]);
 
-  // Whole-page bitmap. Rendered off-screen, then swapped in, so zooming never flashes blank.
-  // While zooming, the old bitmap is simply stretched by CSS until the new one is ready.
+  // Whole-page bitmap. Rendered off-screen (or taken from the small cache of recent pages), then swapped in,
+  // so zooming and page turns never flash blank. While zooming, the old bitmap is stretched until the new one is ready.
   const baseScaleRef = useRef(0);
   useEffect(() => {
     const holder = baseHolder.current;
     if (!holder) return;
     if (!visible) {
-      for (const c of holder.querySelectorAll('canvas')) c.width = c.height = 0;
-      holder.replaceChildren();
+      releaseCanvases(holder);
       baseScaleRef.current = 0;
-      pdf.getPage(pageNum).then((p) => p.cleanup(), () => {});
       return;
     }
-    let task: RenderTask | null = null;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
-      const page = await pdf.getPage(pageNum);
-      if (cancelled) return;
-      const vp1 = page.getViewport({ scale: 1 });
-      let scale = (cssWidth / vp1.width) * dpr;
-      scale = Math.min(scale, Math.sqrt(BASE_MAX_PX / (vp1.width * vp1.height)));
-      if (Math.abs(scale - baseScaleRef.current) / scale < 0.02) return;
-      const vp = page.getViewport({ scale });
-      const c = document.createElement('canvas');
-      c.width = Math.floor(vp.width);
-      c.height = Math.floor(vp.height);
-      task = page.render({ canvas: c, viewport: vp });
-      try {
-        await task.promise;
-      } catch {
-        c.width = c.height = 0;
-        return;
-      }
-      if (cancelled) {
-        c.width = c.height = 0;
-        return;
-      }
-      for (const old of holder.querySelectorAll('canvas')) old.width = old.height = 0;
+      const c = await renderBase(pdf, pageNum, cssWidth, dpr, () => cancelled);
+      if (!c || cancelled) return;
+      if (holder.firstChild === c) return;
+      releaseCanvases(holder);
       holder.replaceChildren(c);
-      baseScaleRef.current = scale;
+      baseScaleRef.current = 1;
     }, baseScaleRef.current ? 160 : 0);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
-      task?.cancel();
     };
   }, [visible, pdf, pageNum, cssWidth, dpr]);
+
+  useEffect(() => {
+    const holder = baseHolder.current;
+    return () => {
+      if (holder) releaseCanvases(holder);
+    };
+  }, []);
 
   // Sharp detail for the visible part of the page when zoomed past the whole-page bitmap's resolution.
   useEffect(() => {
@@ -342,6 +402,35 @@ function PageImpl(props: PageProps) {
     const tool = settings.tool;
     if (tool === 'eraser') return eraseAt(pt);
     if (tool === 'note') return;
+    if (tool === 'sign') {
+      const src = savedSignature();
+      if (!src) {
+        onNeedSignature?.();
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const w = 0.28;
+        const h = (w * (img.height / img.width)) / aspect;
+        const sig: Signature = {
+          kind: 'signature',
+          id: newId(),
+          page: pageNum,
+          x: Math.min(1 - w, Math.max(0, pt[0] - w / 2)),
+          y: Math.min(1 - h, Math.max(0, pt[1] - h / 2)),
+          w,
+          h,
+          src,
+          updatedAt: Date.now(),
+          device: deviceId(),
+          by: deviceName(),
+        };
+        onUndoStack([{ ...sig, deleted: true }]);
+        apply([sig]);
+      };
+      img.src = src;
+      return;
+    }
     if (tool === 'lasso') {
       if (bounds && pt[0] >= bounds.l && pt[0] <= bounds.r && pt[1] >= bounds.t && pt[1] <= bounds.b) {
         dragStart.current = [pt[0], pt[1]];
@@ -526,6 +615,8 @@ function PageImpl(props: PageProps) {
   const shapes = view.filter((i): i is Shape => i.kind === 'shape');
   const notes = view.filter((i): i is Note => i.kind === 'note');
   const bookmarked = items.some((i) => i.kind === 'bookmark');
+  const signatures = view.filter((i): i is Signature => i.kind === 'signature');
+  const signMode = interactive && settings.tool === 'sign';
   const dx = drag?.dx ?? 0;
   const dy = drag?.dy ?? 0;
 
@@ -601,6 +692,23 @@ function PageImpl(props: PageProps) {
           />
         )}
       </svg>
+      {signatures.map((sg) => (
+        <SignatureBox
+          key={sg.id}
+          sig={sg}
+          cssWidth={cssWidth}
+          cssHeight={cssHeight}
+          editable={signMode}
+          onChange={(next) => {
+            onUndoStack([sg]);
+            apply([{ ...next, updatedAt: Date.now(), device: deviceId() }]);
+          }}
+          onDelete={() => {
+            onUndoStack([sg]);
+            apply([{ ...sg, deleted: true, updatedAt: Date.now(), device: deviceId() }]);
+          }}
+        />
+      ))}
       {bounds && !drag && (
         <div className="selection-bar" style={{ left: bounds.l * cssWidth, top: bounds.t * cssHeight }}>
           <span>{selected.length} selected · drag to move</span>
@@ -628,6 +736,77 @@ function PageImpl(props: PageProps) {
           );
         })}
       <div className="page-num">{pageNum}</div>
+    </div>
+  );
+}
+
+function SignatureBox({
+  sig,
+  cssWidth,
+  cssHeight,
+  editable,
+  onChange,
+  onDelete,
+}: {
+  sig: Signature;
+  cssWidth: number;
+  cssHeight: number;
+  editable: boolean;
+  onChange: (s: Signature) => void;
+  onDelete: () => void;
+}) {
+  const [live, setLive] = useState<Signature | null>(null);
+  const start = useRef<{ x: number; y: number; s: Signature; mode: 'move' | 'resize' } | null>(null);
+  const cur = live ?? sig;
+  const begin = (e: React.PointerEvent, mode: 'move' | 'resize') => {
+    if (!editable) return;
+    e.stopPropagation();
+    e.preventDefault();
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    start.current = { x: e.clientX, y: e.clientY, s: sig, mode };
+  };
+  const move = (e: React.PointerEvent) => {
+    const st = start.current;
+    if (!st) return;
+    const dx = (e.clientX - st.x) / cssWidth;
+    const dy = (e.clientY - st.y) / cssHeight;
+    if (st.mode === 'move') setLive({ ...st.s, x: st.s.x + dx, y: st.s.y + dy });
+    else {
+      const w = Math.max(0.05, st.s.w + dx);
+      setLive({ ...st.s, w, h: (st.s.h * w) / st.s.w });
+    }
+  };
+  const end = () => {
+    if (start.current && live) onChange(live);
+    start.current = null;
+    setLive(null);
+  };
+  return (
+    <div
+      className={'sig' + (editable ? ' editable' : '')}
+      style={{ left: cur.x * cssWidth, top: cur.y * cssHeight, width: cur.w * cssWidth, height: cur.h * cssHeight }}
+      onPointerDown={(e) => begin(e, 'move')}
+      onPointerMove={move}
+      onPointerUp={end}
+      onPointerCancel={end}
+    >
+      <img src={sig.src} alt="Signature" draggable={false} />
+      {editable && (
+        <>
+          <button
+            className="sig-del"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete();
+            }}
+            aria-label="Remove signature"
+          >
+            ×
+          </button>
+          <span className="sig-handle" onPointerDown={(e) => begin(e, 'resize')} onPointerMove={move} onPointerUp={end} />
+        </>
+      )}
     </div>
   );
 }
