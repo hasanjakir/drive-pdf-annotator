@@ -1,24 +1,70 @@
 // SVG geometry for annotations. Ink is drawn as vector paths, so it stays
 // sharp at every zoom level and costs almost no memory.
-import type { Pt, Stroke } from './annotations';
+import type { Stroke } from './annotations';
 
 /** SVG coordinate units across the page width. */
 export const UNITS = 1000;
 
 const r = (v: number) => Math.round(v * 10) / 10;
 
-/** Filled outline of a pressure-sensitive pen stroke, in page units. */
-export function penOutline(s: Stroke, aspect: number): string {
-  const pts = s.points.map(([x, y, p]) => [x * UNITS, y * UNITS * aspect, p] as Pt);
-  const base = s.width * UNITS;
-  const hw = (p: number) => (base * (0.5 + p)) / 2;
-  if (pts.length === 1) {
-    const [x, y, p] = pts[0];
-    const h = hw(p);
-    return `M${r(x - h)},${r(y)}a${r(h)},${r(h)} 0 1,0 ${r(2 * h)},0a${r(h)},${r(h)} 0 1,0 ${r(-2 * h)},0Z`;
+type XY = [number, number];
+
+/** Light smoothing of hand-drawn points (two passes of a [1 2 1] filter), endpoints kept. */
+function relax(pts: XY[]): XY[] {
+  let cur = pts;
+  for (let pass = 0; pass < 2 && cur.length > 2; pass++) {
+    const next: XY[] = [cur[0]];
+    for (let i = 1; i < cur.length - 1; i++) {
+      next.push([(cur[i - 1][0] + 2 * cur[i][0] + cur[i + 1][0]) / 4, (cur[i - 1][1] + 2 * cur[i][1] + cur[i + 1][1]) / 4]);
+    }
+    next.push(cur[cur.length - 1]);
+    cur = next;
   }
-  const left: string[] = [];
-  const right: string[] = [];
+  return cur;
+}
+
+/** Smooth curve through points: quadratic Béziers between segment midpoints. */
+function curve(pts: XY[], move = true): string {
+  if (pts.length === 1) return `${move ? 'M' : 'L'}${r(pts[0][0])},${r(pts[0][1])}`;
+  let d = `${move ? 'M' : 'L'}${r(pts[0][0])},${r(pts[0][1])}`;
+  if (pts.length === 2) return d + `L${r(pts[1][0])},${r(pts[1][1])}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const mx = (pts[i][0] + pts[i + 1][0]) / 2;
+    const my = (pts[i][1] + pts[i + 1][1]) / 2;
+    d += `Q${r(pts[i][0])},${r(pts[i][1])} ${r(mx)},${r(my)}`;
+  }
+  const last = pts[pts.length - 1];
+  return d + `L${r(last[0])},${r(last[1])}`;
+}
+
+export interface PenGeometry {
+  d: string;
+  /** 'stroke': draw `d` as a line of `width`; 'fill': `d` is a closed outline. */
+  mode: 'stroke' | 'fill';
+  width: number;
+}
+
+/** Geometry for a pen stroke in page units: a smooth centre line when the width is constant,
+ *  or a smooth filled outline when pressure varies. */
+export function penGeometry(s: Stroke, aspect: number): PenGeometry {
+  const base = s.width * UNITS;
+  const raw = s.points.map(([x, y]) => [x * UNITS, y * UNITS * aspect] as XY);
+  const pressures = s.points.map((p) => p[2]);
+  const constant = pressures.every((p) => Math.abs(p - pressures[0]) < 0.02);
+  if (constant || raw.length < 3) {
+    const width = base * (0.5 + pressures[0]);
+    const pts = raw.length === 1 ? [raw[0], [raw[0][0] + 0.01, raw[0][1]] as XY] : relax(raw);
+    return { d: curve(pts), mode: 'stroke', width };
+  }
+  const pts = relax(raw);
+  // Smooth the pressure too, so width changes gently.
+  const pr = pressures.map((_, i) => {
+    const a = pressures[Math.max(0, i - 2)];
+    const b = pressures[Math.min(pressures.length - 1, i + 2)];
+    return (a + 2 * pressures[i] + b) / 4;
+  });
+  const left: XY[] = [];
+  const right: XY[] = [];
   for (let i = 0; i < pts.length; i++) {
     const a = pts[Math.max(0, i - 1)];
     const b = pts[Math.min(pts.length - 1, i + 1)];
@@ -27,13 +73,24 @@ export function penOutline(s: Stroke, aspect: number): string {
     const len = Math.hypot(dx, dy) || 1;
     dx /= len;
     dy /= len;
-    const h = hw(pts[i][2]);
-    left.push(`${r(pts[i][0] - dy * h)},${r(pts[i][1] + dx * h)}`);
-    right.push(`${r(pts[i][0] + dy * h)},${r(pts[i][1] - dx * h)}`);
+    const h = (base * (0.5 + pr[i])) / 2;
+    left.push([pts[i][0] - dy * h, pts[i][1] + dx * h]);
+    right.push([pts[i][0] + dy * h, pts[i][1] - dx * h]);
   }
-  const hEnd = r(hw(pts[pts.length - 1][2]));
-  const hStart = r(hw(pts[0][2]));
-  return `M${left.join('L')}A${hEnd},${hEnd} 0 0,0 ${right[right.length - 1]}L${right.reverse().join('L')}A${hStart},${hStart} 0 0,0 ${left[0]}Z`;
+  const hEnd = r((base * (0.5 + pr[pr.length - 1])) / 2);
+  const hStart = r((base * (0.5 + pr[0])) / 2);
+  const rl = right[right.length - 1];
+  const d =
+    curve(left) +
+    `A${hEnd},${hEnd} 0 0,0 ${r(rl[0])},${r(rl[1])}` +
+    curve(right.reverse(), false) +
+    `A${hStart},${hStart} 0 0,0 ${r(left[0][0])},${r(left[0][1])}Z`;
+  return { d, mode: 'fill', width: 0 };
+}
+
+/** Kept for compatibility: filled/stroked path string only. */
+export function penOutline(s: Stroke, aspect: number): string {
+  return penGeometry(s, aspect).d;
 }
 
 /** Centre line of a stroke (used for highlighter strokes). */

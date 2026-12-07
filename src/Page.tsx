@@ -4,7 +4,7 @@ import type { AnnotationDoc, Highlight, Item, Note, Pt, Shape, Signature, Stroke
 import { savedSignature } from './SignaturePad';
 import { deviceColor, deviceId, deviceName, hitTest, itemPoints, moveItem, newId, pointInPolygon } from './annotations';
 import { arrowHead } from './exportPdf';
-import { UNITS, penOutline, polyline } from './ink';
+import { UNITS, penGeometry, polyline } from './ink';
 import type { TextRun } from './textSnap';
 import { loadTextRuns, snapToText } from './textSnap';
 import type { PenSettings } from './Viewer';
@@ -248,6 +248,7 @@ function PageImpl(props: PageProps) {
 
   // --- Input ---
   const live = useRef<Stroke | null>(null);
+  const rawTip = useRef<Pt | null>(null);
   const liveShape = useRef<Shape | null>(null);
   const lasso = useRef<[number, number][] | null>(null);
   const hold = useRef<{ timer: number; x: number; y: number } | null>(null);
@@ -267,10 +268,15 @@ function PageImpl(props: PageProps) {
     const path = livePath.current;
     const poly = livePoly.current;
     if (!path || !poly) return;
-    path.setAttribute('d', st && st.tool === 'pen' ? penOutline(st, aspect) : '');
+    const g = st && st.tool === 'pen' ? penGeometry(st, aspect) : null;
+    path.setAttribute('d', g ? g.d : '');
     poly.setAttribute('points', st && st.tool === 'highlighter' ? polyline(st, aspect) : '');
+    if (st && g) {
+      path.setAttribute('fill', g.mode === 'fill' ? st.color : 'none');
+      path.setAttribute('stroke', g.mode === 'stroke' ? st.color : 'none');
+      path.setAttribute('stroke-width', String(g.width));
+    }
     if (st) {
-      path.setAttribute('fill', st.color);
       poly.setAttribute('stroke', st.color);
       poly.setAttribute('stroke-width', String(st.width * UNITS));
     }
@@ -531,7 +537,11 @@ function PageImpl(props: PageProps) {
     for (const ev of evs) {
       const p = toPt(ev);
       const last = st.points[st.points.length - 1];
-      if (Math.hypot(p[0] - last[0], p[1] - last[1]) > 0.0008) st.points.push(p);
+      // Streamline: follow the pen with a little smoothing to remove hand / digitiser jitter.
+      const k = 0.55;
+      const q: Pt = [last[0] + (p[0] - last[0]) * k, last[1] + (p[1] - last[1]) * k, p[2]];
+      rawTip.current = p;
+      if (Math.hypot(q[0] - last[0], q[1] - last[1]) > 0.0006) st.points.push(q);
     }
     showLive(st);
   };
@@ -598,6 +608,12 @@ function PageImpl(props: PageProps) {
     live.current = null;
     showLive(null);
     if (!st) return;
+    // End exactly where the pen lifted.
+    if (rawTip.current) {
+      const last = st.points[st.points.length - 1];
+      if (Math.hypot(rawTip.current[0] - last[0], rawTip.current[1] - last[1]) > 0.0003) st.points.push(rawTip.current);
+      rawTip.current = null;
+    }
     st.points = st.points.map(([x, y, p]) => [Math.round(x * 1e4) / 1e4, Math.round(y * 1e4) / 1e4, p]);
     if (st.tool === 'highlighter' && settings.snapText !== false && textRuns.current) {
       const rects = snapToText(textRuns.current, st.points);
@@ -693,7 +709,7 @@ function PageImpl(props: PageProps) {
         {shapes.map((sh) => (
           <ShapeEl key={sh.id} s={sh} aspect={aspect} />
         ))}
-        <path ref={livePath} />
+        <path ref={livePath} strokeLinecap="round" strokeLinejoin="round" />
         <path ref={liveShapeEl} fill="none" strokeLinecap="round" strokeLinejoin="round" />
         <polygon ref={lassoEl} className="lasso" />
         {bounds && (
@@ -849,11 +865,22 @@ export function shapePath(s: Shape, aspect: number): string {
 
 const Pen = memo(function Pen({ s, aspect }: { s: Stroke; aspect: number }) {
   return (
-    <path d={penOutline(s, aspect)} fill={s.color}>
+    <PenPath s={s} aspect={aspect} />
+  );
+});
+
+function PenPath({ s, aspect }: { s: Stroke; aspect: number }) {
+  const g = penGeometry(s, aspect);
+  return g.mode === 'stroke' ? (
+    <path d={g.d} fill="none" stroke={s.color} strokeWidth={g.width} strokeLinecap="round" strokeLinejoin="round">
+      {s.by && <title>{'Pen · ' + s.by}</title>}
+    </path>
+  ) : (
+    <path d={g.d} fill={s.color}>
       {s.by && <title>{'Pen · ' + s.by}</title>}
     </path>
   );
-});
+}
 
 const ShapeEl = memo(function ShapeEl({ s, aspect }: { s: Shape; aspect: number }) {
   return (

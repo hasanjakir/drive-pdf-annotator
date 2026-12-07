@@ -1,5 +1,6 @@
 import { BlendMode, LineCapStyle, PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import type { AnnotationDoc } from './annotations';
+import { UNITS, penGeometry } from './ink';
 
 function hexToRgb(hex: string) {
   const n = parseInt(hex.replace('#', ''), 16);
@@ -18,7 +19,17 @@ export async function exportAnnotated(bytes: ArrayBuffer, doc: AnnotationDoc): P
     const box = page.getCropBox();
     const X = (x: number) => box.x + x * box.width;
     const Y = (y: number) => box.y + box.height - y * box.height;
-    if (item.kind === 'stroke') {
+    if (item.kind === 'stroke' && item.tool === 'pen') {
+      // Same smooth geometry as on screen, in page units (UNITS across the width).
+      const g = penGeometry(item, box.height / box.width);
+      const k = box.width / UNITS;
+      const color = hexToRgb(item.color);
+      if (g.mode === 'stroke') {
+        page.drawSvgPath(g.d, { x: box.x, y: box.y + box.height, scale: k, borderColor: color, borderWidth: g.width * k, borderLineCap: LineCapStyle.Round });
+      } else {
+        page.drawSvgPath(g.d, { x: box.x, y: box.y + box.height, scale: k, color });
+      }
+    } else if (item.kind === 'stroke') {
       const color = hexToRgb(item.color);
       const hl = item.tool === 'highlighter';
       const pts = item.points.length === 1 ? [item.points[0], item.points[0]] : item.points;
