@@ -4,6 +4,7 @@ import type { DriveItem } from './drive';
 import { AuthError, FOLDER_MIME, getMeta, listComputers, listFolder, listStarred, markViewed, searchPdfs, setStarred } from './drive';
 import { deviceName, setDeviceName } from './annotations';
 import { THEME_LABEL, useTheme } from './theme';
+import { cachedMeta, rememberMeta } from './offline';
 import Reader from './Reader';
 import { Icon } from './icons';
 
@@ -110,10 +111,18 @@ function Main({ onError, onSignOut }: { onError: (e: unknown) => void; onSignOut
     counts[openId] = (counts[openId] ?? 0) + 1;
     localStorage.setItem('openCounts', JSON.stringify(counts));
     void markViewed(openId).catch(() => {});
-    getMeta(openId).then(setOpen, (e) => {
-      setOpenId(null);
-      onError(e);
-    });
+    getMeta(openId).then(
+      (m) => {
+        rememberMeta(m);
+        setOpen(m);
+      },
+      (e) => {
+        const cached = cachedMeta(openId);
+        if (cached && !(e instanceof AuthError)) return setOpen(cached); // offline: use the cached copy
+        setOpenId(null);
+        onError(e);
+      },
+    );
   }, [openId, onError]);
 
   if (openId && open) return <Reader pdf={open} onClose={() => setOpenId(null)} onError={onError} />;
@@ -134,16 +143,39 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
   const [results, setResults] = useState<DriveItem[] | null>(null);
   const current = path[path.length - 1];
 
+  const [offline, setOffline] = useState(false);
   useEffect(() => {
     setItems(null);
-    if (current.id === COMPUTERS) listComputers().then(setItems, onError);
-    else if (current.id === RECENT) searchPdfs('').then(setItems, onError);
-    else if (current.id === STARRED)
-      listStarred().then((list) => {
-        const c = openCounts();
-        setItems([...list].sort((a, b) => (c[b.id] ?? 0) - (c[a.id] ?? 0)));
-      }, onError);
-    else listFolder(current.id).then(setItems, onError);
+    const key = 'list:' + current.id;
+    const load: Promise<DriveItem[]> =
+      current.id === COMPUTERS
+        ? listComputers()
+        : current.id === RECENT
+          ? searchPdfs('')
+          : current.id === STARRED
+            ? listStarred().then((list) => {
+                const c = openCounts();
+                return [...list].sort((a, b) => (c[b.id] ?? 0) - (c[a.id] ?? 0));
+              })
+            : listFolder(current.id);
+    load.then(
+      (list) => {
+        setOffline(false);
+        setItems(list);
+        try {
+          localStorage.setItem(key, JSON.stringify(list.slice(0, 300)));
+        } catch {
+          /* ignore */
+        }
+      },
+      (e) => {
+        const cached = localStorage.getItem(key);
+        if (cached && !(e instanceof AuthError)) {
+          setOffline(true);
+          setItems(JSON.parse(cached));
+        } else onError(e);
+      },
+    );
   }, [current.id, onError]);
 
   useEffect(() => {
@@ -261,6 +293,7 @@ function Browser({ onOpen, onError, onSignOut }: { onOpen: (f: DriveItem) => voi
             </button>
           )}
         </header>
+        {offline && <div className="offline-note">Offline: showing the last saved list. PDFs you opened before still open.</div>}
         {!shown && (
           <div className="center muted">
             <div className="spinner" />

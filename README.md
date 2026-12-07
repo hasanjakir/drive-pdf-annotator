@@ -9,7 +9,11 @@ with annotations synced between devices within a few seconds.
   (Safari doesn't expose Pencil squeeze or double-tap to web apps.)
 - Smooth zoom (Ctrl + scroll wheel, trackpad pinch, iPad pinch, Ctrl +/−/0) that stays sharp at any zoom:
   pages render a capped whole-page bitmap plus a high-res bitmap of just the visible area; ink is vector (SVG).
-- View modes: single page, continuous, two pages, page grid.
+- View modes: single page (wheel / swipe / arrow keys turn pages), continuous, two pages, page grid.
+- Side panel: table of contents, bookmarks (synced), list of all annotations, full-text search (Ctrl+F).
+- Shapes (line, arrow, rectangle, ellipse; Shift to constrain) and lasso select to move or delete annotations.
+- Reopens each PDF at the last page read, on any device. Recently opened PDFs are cached for instant/offline opening.
+- Pen width is constant by default; Pencil pressure sensitivity is an optional toggle.
 - "Pencil only" mode: fingers scroll, only the Pencil/stylus draws (palm rejection).
 - Your PDFs are never modified. Annotations live in a small sidecar file next to each PDF
   (`<name>.pdf.annotations.json`), so they never conflict with the PDF itself.

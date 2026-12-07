@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 // Legacy build: works on older Safari / iPadOS versions too.
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import type { AnnotationDoc, Item, Tool } from './annotations';
+import type { AnnotationDoc, Item, ShapeKind, Tool } from './annotations';
 import Page from './Page';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -14,6 +14,8 @@ export interface PenSettings {
   penOnly: boolean; // fingers scroll, only Apple Pencil / stylus draws
   snapText?: boolean; // highlighter snaps to text (default on)
   showSources?: boolean; // label each annotation with the device that made it
+  pressure?: boolean; // Apple Pencil pressure changes line width (off = constant width)
+  shape?: ShapeKind;
 }
 
 export type ViewMode = 'single' | 'continuous' | 'two' | 'grid';
@@ -38,13 +40,18 @@ interface Props {
   onPageCount: (n: number) => void;
   onUndoStack: (push: Item[]) => void;
   onPalette: (x: number, y: number) => void;
+  /** Page turn request from wheel/swipe in single-page mode (+1 / -1). */
+  onTurn: (delta: number) => void;
+  onPdf?: (pdf: pdfjs.PDFDocumentProxy | null) => void;
+  hits?: Map<number, [number, number, number, number][]>;
+  activeHit?: { page: number; index: number } | null;
 }
 
 const EMPTY: Item[] = [];
 const GAP = 16;
 
 export default function Viewer(props: Props) {
-  const { bytes, doc, apply, settings, zoom, setZoom, mode, setMode, page, setPage, jump, onPageCount, onUndoStack, onPalette } = props;
+  const { bytes, doc, apply, settings, zoom, setZoom, mode, setMode, page, setPage, jump, onPageCount, onUndoStack, onPalette, onTurn, onPdf, hits, activeHit } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [pdf, setPdf] = useState<pdfjs.PDFDocumentProxy | null>(null);
   const [aspects, setAspects] = useState<number[]>([]);
@@ -69,6 +76,7 @@ export default function Viewer(props: Props) {
           setAspects(a);
           setPdf(p);
           onPageCount(p.numPages);
+          onPdf?.(p);
         }
       })
       .catch((e) => !cancelled && setError(String(e)));
@@ -77,7 +85,7 @@ export default function Viewer(props: Props) {
       window.clearTimeout(timeout);
       void task.destroy();
     };
-  }, [bytes, onPageCount]);
+  }, [bytes, onPageCount, onPdf]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -189,6 +197,72 @@ export default function Viewer(props: Props) {
     };
   }, [setZoom]);
 
+  // Single-page mode: scroll wheel / trackpad and finger swipes turn pages.
+  const turnRef = useRef(onTurn);
+  turnRef.current = onTurn;
+  const fingersFree = settings.tool === 'hand' || !!settings.penOnly;
+  const fingersFreeRef = useRef(fingersFree);
+  fingersFreeRef.current = fingersFree;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || mode !== 'single') return;
+    let acc = 0;
+    let lastTurn = 0;
+    const turn = (d: number) => {
+      const now = Date.now();
+      if (now - lastTurn < 450) return;
+      lastTurn = now;
+      acc = 0;
+      turnRef.current(d);
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      const dx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;
+      const canScrollY = el.scrollHeight > el.clientHeight + 2;
+      const canScrollX = el.scrollWidth > el.clientWidth + 2;
+      if (Math.abs(dx) > Math.abs(dy)) {
+        if (canScrollX) return;
+        e.preventDefault();
+        acc += dx;
+      } else {
+        // When zoomed in, scroll the page first and turn only at its top/bottom edge.
+        const atTop = el.scrollTop <= 0;
+        const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+        if (canScrollY && !((dy > 0 && atBottom) || (dy < 0 && atTop))) {
+          acc = 0;
+          return;
+        }
+        e.preventDefault();
+        acc += dy;
+      }
+      if (Math.abs(acc) > 60) turn(acc > 0 ? 1 : -1);
+    };
+    let start: { x: number; y: number; t: number } | null = null;
+    const onTouchStart = (e: TouchEvent) => {
+      const t = e.touches[0] as Touch & { touchType?: string };
+      start = e.touches.length === 1 && t.touchType !== 'stylus' && fingersFreeRef.current ? { x: t.clientX, y: t.clientY, t: Date.now() } : null;
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!start) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - start.x;
+      const dy = t.clientY - start.y;
+      const fast = Date.now() - start.t < 600;
+      start = null;
+      if (el.scrollWidth > el.clientWidth + 2) return; // zoomed in: let the finger pan
+      if (fast && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) turn(dx < 0 ? 1 : -1);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchend', onTouchEnd, { passive: true });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchend', onTouchEnd);
+    };
+  }, [mode]);
+
   // Button/keyboard zoom anchors at the centre.
   useEffect(() => {
     const clear = () => (anchor.current = null);
@@ -255,6 +329,8 @@ export default function Viewer(props: Props) {
     scroller: scrollRef,
     onUndoStack,
     onPalette,
+    hits: hits?.get(n),
+    activeHit: activeHit && activeHit.page === n ? activeHit.index : undefined,
     onSelect:
       mode === 'grid'
         ? (p: number) => {

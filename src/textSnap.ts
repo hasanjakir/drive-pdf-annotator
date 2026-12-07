@@ -10,6 +10,8 @@ export interface TextRun {
   bottom: number;
   /** Character boundaries: xs[i] is the left edge of char i, xs[n] the right edge of the run. */
   xs: number[];
+  /** The run's text (one entry in xs per character, plus the end). */
+  str: string;
 }
 
 let measureCtx: CanvasRenderingContext2D | null = null;
@@ -46,6 +48,7 @@ export async function loadTextRuns(page: PDFPageProxy): Promise<TextRun[]> {
       top: top / vp.height,
       bottom: bottom / vp.height,
       xs: pre.map((p) => (left + (p / total) * width) / vp.width),
+      str,
     });
   }
   return runs;
@@ -99,4 +102,27 @@ export function snapToText(runs: TextRun[], pts: Pt[]): [number, number, number,
 
 function round(v: number) {
   return Math.round(v * 1e5) / 1e5;
+}
+
+/** All occurrences of `query` on a page, as [x, y, w, h] rects. */
+export interface TextMatch {
+  rect: [number, number, number, number];
+  snippet: string;
+}
+
+export function findInRuns(runs: TextRun[], query: string): TextMatch[] {
+  const q = query.toLowerCase();
+  const out: TextMatch[] = [];
+  if (!q) return out;
+  for (const r of runs) {
+    const s = r.str.toLowerCase();
+    let i = s.indexOf(q);
+    while (i >= 0) {
+      const from = Math.max(0, i - 30);
+      const snippet = (from > 0 ? '…' : '') + r.str.slice(from, i + q.length + 40) + (i + q.length + 40 < r.str.length ? '…' : '');
+      out.push({ rect: [r.xs[i], r.top, r.xs[i + q.length] - r.xs[i], r.bottom - r.top], snippet });
+      i = s.indexOf(q, i + q.length);
+    }
+  }
+  return out;
 }

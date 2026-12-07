@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DriveItem } from './drive';
-import { AuthError, download, setStarred } from './drive';
+import { AuthError, setStarred } from './drive';
+import { loadPdf } from './offline';
+import SidePanel from './SidePanel';
+import type { PanelTab, SearchResult } from './SidePanel';
+import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { TextRun } from './textSnap';
+import { findInRuns, loadTextRuns } from './textSnap';
 import { THEME_LABEL, useTheme } from './theme';
-import type { Item, Tool } from './annotations';
-import { deviceId } from './annotations';
+import type { Bookmark, Item, ShapeKind, Tool } from './annotations';
+import { deviceId, deviceName, newId } from './annotations';
 import { useAnnotationSync } from './useAnnotationSync';
 import type { SyncStatus } from './useAnnotationSync';
 import Viewer, { clampZoom } from './Viewer';
@@ -35,6 +41,15 @@ const TOOLS: [Tool, IconName, string][] = [
   ['highlighter', 'highlighter', 'Highlighter (L)'],
   ['eraser', 'eraser', 'Eraser (E)'],
   ['note', 'note', 'Text note (N)'],
+  ['shape', 'shapes', 'Shapes (S)'],
+  ['lasso', 'lasso', 'Lasso select (V)'],
+];
+
+const SHAPES: [ShapeKind, IconName, string][] = [
+  ['line', 'line', 'Line'],
+  ['arrow', 'arrow', 'Arrow'],
+  ['rect', 'rect', 'Rectangle'],
+  ['ellipse', 'ellipse', 'Circle / ellipse'],
 ];
 
 const MODES: [ViewMode, IconName, string][] = [
@@ -55,7 +70,10 @@ function loadJSON<T>(key: string, fallback: T): T {
 
 export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onClose: () => void; onError: (e: unknown) => void }) {
   const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
-  const { doc, status, apply, incoming } = useAnnotationSync(pdf);
+  const { doc, status, apply, incoming, setPosition } = useAnnotationSync(pdf);
+  const [offlineCopy, setOfflineCopy] = useState(false);
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [panel, setPanel] = useState<PanelTab | null>(() => (localStorage.getItem('panel') as PanelTab) || null);
   const theme = useTheme();
   const [darkPages, setDarkPages] = useState(() => localStorage.getItem('darkPages') !== '0');
   const [starred, setStarredState] = useState(!!pdf.starred);
@@ -113,8 +131,11 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
 
   useEffect(() => {
     setBytes(null);
-    download(pdf.id).then(setBytes, onError);
-  }, [pdf.id, onError]);
+    loadPdf(pdf).then((r) => {
+      setOfflineCopy(r.offline);
+      setBytes(r.bytes);
+    }, onError);
+  }, [pdf, onError]);
 
   useEffect(() => {
     if (status === 'auth') onError(new AuthError('expired'));
@@ -193,14 +214,111 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
         goTo(page + 1);
       } else if (!mod && mode === 'single' && (k === 'arrowleft' || k === 'pageup')) {
         goTo(page - 1);
+      } else if (mod && k === 'f') {
+        e.preventDefault();
+        setPanel('search');
       } else if (!mod && !e.altKey) {
-        const t = ({ h: 'hand', p: 'pen', l: 'highlighter', e: 'eraser', n: 'note' } as Record<string, Tool>)[k];
+        const t = ({ h: 'hand', p: 'pen', l: 'highlighter', e: 'eraser', n: 'note', s: 'shape', v: 'lasso' } as Record<string, Tool>)[k];
         if (t) setTool(t);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [doUndo, doRedo, zoom, setZoom, mode, page, goTo, setTool]);
+
+  useEffect(() => {
+    if (panel) localStorage.setItem('panel', panel);
+    else localStorage.removeItem('panel');
+  }, [panel]);
+
+  // Reopen where you left off (on any device), then keep the position up to date.
+  const restored = useRef(false);
+  useEffect(() => {
+    restored.current = false;
+  }, [pdf.id]);
+  useEffect(() => {
+    if (restored.current || !doc || !pageCount) return;
+    restored.current = true;
+    const p = doc.position?.page;
+    if (p && p > 1 && p <= pageCount) {
+      goTo(p);
+      setToast(`Continuing at page ${p}` + (doc.position?.by && doc.position.by !== deviceName() ? ` (from ${doc.position.by})` : ''));
+    }
+  }, [doc, pageCount, goTo]);
+  useEffect(() => {
+    if (!restored.current) return;
+    const t = window.setTimeout(() => setPosition(page), 1500);
+    return () => window.clearTimeout(t);
+  }, [page, setPosition]);
+
+  // Bookmarks
+  const pageBookmark = doc ? (Object.values(doc.items).find((i) => i.kind === 'bookmark' && !i.deleted && i.page === page) as Bookmark | undefined) : undefined;
+  const toggleBookmark = () => {
+    if (pageBookmark) {
+      pushUndo([pageBookmark]);
+      apply([{ ...pageBookmark, deleted: true, updatedAt: Date.now(), device: deviceId() }]);
+      return;
+    }
+    const title = window.prompt('Bookmark name', `Page ${page}`);
+    if (title === null) return;
+    const b: Bookmark = { kind: 'bookmark', id: newId(), page, title: title.trim() || `Page ${page}`, updatedAt: Date.now(), device: deviceId(), by: deviceName() };
+    pushUndo([{ ...b, deleted: true }]);
+    apply([b]);
+  };
+
+  // Search
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<SearchResult[] | null>(null);
+  const [hitRects, setHitRects] = useState<Map<number, [number, number, number, number][]>>(new Map());
+  const [searching, setSearching] = useState(false);
+  const [activeResult, setActiveResult] = useState(0);
+  const runsCache = useRef(new Map<number, TextRun[]>());
+  useEffect(() => {
+    runsCache.current = new Map();
+  }, [pdfDoc]);
+  useEffect(() => {
+    const q = query.trim();
+    if (!pdfDoc || q.length < 2) {
+      setResults(null);
+      setHitRects(new Map());
+      return;
+    }
+    let cancelled = false;
+    const t = window.setTimeout(async () => {
+      setSearching(true);
+      const found: SearchResult[] = [];
+      const rects = new Map<number, [number, number, number, number][]>();
+      for (let n = 1; n <= pdfDoc.numPages && !cancelled; n++) {
+        let runs = runsCache.current.get(n);
+        if (!runs) {
+          runs = await loadTextRuns(await pdfDoc.getPage(n));
+          runsCache.current.set(n, runs);
+        }
+        const m = findInRuns(runs, q);
+        if (m.length) {
+          rects.set(n, m.map((x) => x.rect));
+          m.forEach((x, i) => found.push({ page: n, index: i, snippet: x.snippet }));
+        }
+      }
+      if (cancelled) return;
+      setResults(found);
+      setHitRects(rects);
+      setActiveResult(0);
+      setSearching(false);
+    }, 300);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+      setSearching(false);
+    };
+  }, [query, pdfDoc]);
+  const pickResult = (i: number) => {
+    setActiveResult(i);
+    const r = results?.[i];
+    if (r) goTo(r.page);
+  };
+  const activeHit = results?.[activeResult] ? { page: results[activeResult].page, index: results[activeResult].index } : null;
+  const shownHits = panel === 'search' ? hitRects : undefined;
 
   const onExport = async () => {
     if (!bytes || !doc) return;
@@ -219,6 +337,7 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
 
   const palette = settings.tool === 'highlighter' ? HL_COLORS : COLORS;
   const inking = settings.tool === 'pen' || settings.tool === 'highlighter';
+  const colored = inking || settings.tool === 'shape';
   const [statusText, statusIcon] = STATUS[status];
 
   const toolButtons = (onPick?: () => void) =>
@@ -258,11 +377,20 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
         <button className="icon-btn" onClick={onClose} title="Back to files" aria-label="Back to files">
           <Icon name="back" />
         </button>
+        <button
+          className={'icon-btn' + (panel ? ' active' : '')}
+          onClick={() => setPanel((p) => (p ? null : 'contents'))}
+          title="Contents, bookmarks, annotations and search (Ctrl+F)"
+          aria-label="Toggle side panel"
+        >
+          <Icon name="panel" />
+        </button>
         <div className="doc-title">
           <span className="name">{pdf.name.replace(/\.pdf$/i, '')}</span>
           <span className={'sync ' + status}>
             <Icon name={statusIcon} size={14} />
             {statusText}
+            {offlineCopy && ' · offline copy'}
           </span>
         </div>
 
@@ -286,6 +414,35 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
                 ))}
               </div>
             </>
+          )}
+          {settings.tool === 'shape' && (
+            <>
+              <div className="sep" />
+              <div className="seg">
+                {SHAPES.map(([k, icon, label]) => (
+                  <button
+                    key={k}
+                    className={'icon-btn' + ((settings.shape ?? 'arrow') === k ? ' active' : '')}
+                    onClick={() => setSettings((s) => ({ ...s, shape: k }))}
+                    title={label + ' (hold Shift for straight / square)'}
+                    aria-label={label}
+                  >
+                    <Icon name={icon} />
+                  </button>
+                ))}
+              </div>
+              <div className="seg swatches">{swatches()}</div>
+            </>
+          )}
+          {settings.tool === 'pen' && (
+            <button
+              className={'icon-btn' + (settings.pressure ? ' active' : '')}
+              onClick={() => setSettings((s) => ({ ...s, pressure: !s.pressure }))}
+              title={settings.pressure ? 'Pressure on: pressing harder draws thicker lines' : 'Pressure off: every line is the chosen size'}
+              aria-label="Pencil pressure"
+            >
+              <Icon name="pressure" />
+            </button>
           )}
           {settings.tool === 'highlighter' && (
             <button
@@ -314,6 +471,14 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
           </button>
         </div>
 
+        <button
+          className={'icon-btn' + (pageBookmark ? ' active' : '')}
+          onClick={toggleBookmark}
+          title={pageBookmark ? 'Remove bookmark from this page' : 'Bookmark this page'}
+          aria-label="Bookmark page"
+        >
+          <Icon name="bookmark" filled={!!pageBookmark} />
+        </button>
         <button
           className={'icon-btn star' + (starred ? ' on' : '')}
           onClick={toggleStar}
@@ -349,6 +514,26 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
         </button>
       </header>
 
+      <div className="workspace">
+      {panel && doc && (
+        <SidePanel
+          tab={panel}
+          setTab={setPanel}
+          onClose={() => setPanel(null)}
+          pdf={pdfDoc}
+          doc={doc}
+          page={page}
+          goTo={goTo}
+          apply={apply}
+          onUndoStack={pushUndo}
+          query={query}
+          setQuery={setQuery}
+          results={results}
+          searching={searching}
+          activeResult={activeResult}
+          pickResult={pickResult}
+        />
+      )}
       <main className={'stage' + (theme.resolved === 'dark' && darkPages ? ' dark-pages' : '')}>
         {toast && <div className="toast">{toast}</div>}
         {bytes && doc ? (
@@ -367,6 +552,10 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
             onPageCount={setPageCount}
             onUndoStack={pushUndo}
             onPalette={(x, y) => setPalette({ x, y })}
+            onTurn={(d) => goTo(page + d)}
+            onPdf={setPdfDoc}
+            hits={shownHits}
+            activeHit={panel === 'search' ? activeHit : null}
           />
         ) : (
           <div className="center muted">
@@ -417,6 +606,7 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
           </button>
         </div>
       </main>
+      </div>
 
       {paletteAt && (
         <div className="palette-backdrop" onPointerDown={() => setPalette(null)}>
@@ -429,7 +619,7 @@ export default function Reader({ pdf, onClose, onError }: { pdf: DriveItem; onCl
             onPointerDown={(e) => e.stopPropagation()}
           >
             <div className="seg">{toolButtons(() => undefined)}</div>
-            {inking && <div className="seg swatches">{swatches(() => setPalette(null))}</div>}
+            {colored && <div className="seg swatches">{swatches(() => setPalette(null))}</div>}
             <div className="seg">
               <button className="btn" onClick={doUndo} disabled={!undoRef.current.length}>
                 <Icon name="undo" size={18} /> Undo

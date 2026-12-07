@@ -45,7 +45,37 @@ export async function exportAnnotated(bytes: ArrayBuffer, doc: AnnotationDoc): P
           blendMode: BlendMode.Multiply,
         });
       }
-    } else {
+    } else if (item.kind === 'shape') {
+      const color = hexToRgb(item.color);
+      const thickness = item.width * box.width;
+      const [x1, y1, x2, y2] = [X(item.x1), Y(item.y1), X(item.x2), Y(item.y2)];
+      if (item.shape === 'line' || item.shape === 'arrow') {
+        page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness, color, lineCap: LineCapStyle.Round });
+        if (item.shape === 'arrow') {
+          for (const [hx, hy] of arrowHead(x1, y1, x2, y2, Math.max(8, thickness * 4))) {
+            page.drawLine({ start: { x: x2, y: y2 }, end: { x: hx, y: hy }, thickness, color, lineCap: LineCapStyle.Round });
+          }
+        }
+      } else if (item.shape === 'rect') {
+        page.drawRectangle({
+          x: Math.min(x1, x2),
+          y: Math.min(y1, y2),
+          width: Math.abs(x2 - x1),
+          height: Math.abs(y2 - y1),
+          borderColor: color,
+          borderWidth: thickness,
+        });
+      } else {
+        page.drawEllipse({
+          x: (x1 + x2) / 2,
+          y: (y1 + y2) / 2,
+          xScale: Math.abs(x2 - x1) / 2,
+          yScale: Math.abs(y2 - y1) / 2,
+          borderColor: color,
+          borderWidth: thickness,
+        });
+      }
+    } else if (item.kind === 'note') {
       const size = 9;
       // Standard fonts only cover Latin-1; replace anything else.
       const text = item.text.replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '?');
@@ -59,4 +89,10 @@ export async function exportAnnotated(bytes: ArrayBuffer, doc: AnnotationDoc): P
     }
   }
   return pdf.save();
+}
+
+/** Two end points of an arrow head at (x2, y2), in any coordinate system. */
+export function arrowHead(x1: number, y1: number, x2: number, y2: number, len: number): [number, number][] {
+  const a = Math.atan2(y2 - y1, x2 - x1);
+  return [a + Math.PI * 0.85, a - Math.PI * 0.85].map((t) => [x2 + Math.cos(t) * len, y2 + Math.sin(t) * len] as [number, number]);
 }

@@ -1,7 +1,8 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type { AnnotationDoc, Highlight, Item, Note, Pt, Stroke } from './annotations';
-import { deviceColor, deviceId, deviceName, hitTest, newId } from './annotations';
+import type { AnnotationDoc, Highlight, Item, Note, Pt, Shape, Stroke } from './annotations';
+import { deviceColor, deviceId, deviceName, hitTest, itemPoints, moveItem, newId, pointInPolygon } from './annotations';
+import { arrowHead } from './exportPdf';
 import { UNITS, penOutline, polyline } from './ink';
 import type { TextRun } from './textSnap';
 import { loadTextRuns, snapToText } from './textSnap';
@@ -27,10 +28,13 @@ export interface PageProps {
   onUndoStack: (push: Item[]) => void;
   onPalette: (x: number, y: number) => void;
   onSelect?: (page: number) => void;
+  /** Search matches on this page, as [x, y, w, h] page fractions. */
+  hits?: [number, number, number, number][];
+  activeHit?: number;
 }
 
 function PageImpl(props: PageProps) {
-  const { pdf, pageNum, cssWidth, aspect, items, getDoc, apply, settings, interactive, scroller, onUndoStack, onPalette, onSelect } = props;
+  const { pdf, pageNum, cssWidth, aspect, items, getDoc, apply, settings, interactive, scroller, onUndoStack, onPalette, onSelect, hits, activeHit } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const baseHolder = useRef<HTMLDivElement>(null);
   const detailHolder = useRef<HTMLDivElement>(null);
@@ -184,20 +188,44 @@ function PageImpl(props: PageProps) {
 
   // --- Input ---
   const live = useRef<Stroke | null>(null);
+  const liveShape = useRef<Shape | null>(null);
+  const lasso = useRef<[number, number][] | null>(null);
   const hold = useRef<{ timer: number; x: number; y: number } | null>(null);
   const holdFired = useRef(false);
+  const liveShapeEl = useRef<SVGPathElement>(null);
+  const lassoEl = useRef<SVGPolygonElement>(null);
+  const [selection, setSelection] = useState<string[]>([]);
+  const [drag, setDrag] = useState<{ dx: number; dy: number } | null>(null);
+  const dragStart = useRef<[number, number] | null>(null);
 
-  const showLive = (s: Stroke | null) => {
+  // Drop the selection when the tool changes or the selected items disappear.
+  useEffect(() => {
+    if (settings.tool !== 'lasso') setSelection([]);
+  }, [settings.tool]);
+
+  const showLive = (st: Stroke | null) => {
     const path = livePath.current;
     const poly = livePoly.current;
     if (!path || !poly) return;
-    path.setAttribute('d', s && s.tool === 'pen' ? penOutline(s, aspect) : '');
-    poly.setAttribute('points', s && s.tool === 'highlighter' ? polyline(s, aspect) : '');
-    if (s) {
-      path.setAttribute('fill', s.color);
-      poly.setAttribute('stroke', s.color);
-      poly.setAttribute('stroke-width', String(s.width * UNITS));
+    path.setAttribute('d', st && st.tool === 'pen' ? penOutline(st, aspect) : '');
+    poly.setAttribute('points', st && st.tool === 'highlighter' ? polyline(st, aspect) : '');
+    if (st) {
+      path.setAttribute('fill', st.color);
+      poly.setAttribute('stroke', st.color);
+      poly.setAttribute('stroke-width', String(st.width * UNITS));
     }
+  };
+  const showShape = (sh: Shape | null) => {
+    const el = liveShapeEl.current;
+    if (!el) return;
+    el.setAttribute('d', sh ? shapePath(sh, aspect) : '');
+    if (sh) {
+      el.setAttribute('stroke', sh.color);
+      el.setAttribute('stroke-width', String(sh.width * UNITS));
+    }
+  };
+  const showLasso = (pts: [number, number][] | null) => {
+    lassoEl.current?.setAttribute('points', pts ? pts.map(([x, y]) => `${x * UNITS},${y * UNITS * aspect}`).join(' ') : '');
   };
 
   const cancelHold = () => {
@@ -217,7 +245,11 @@ function PageImpl(props: PageProps) {
         hold.current = null;
         holdFired.current = true;
         live.current = null;
+        liveShape.current = null;
+        lasso.current = null;
         showLive(null);
+        showShape(null);
+        showLasso(null);
         onPalette(clientX, clientY);
       }, HOLD_MS),
     };
@@ -225,7 +257,8 @@ function PageImpl(props: PageProps) {
 
   const toPt = (e: PointerEvent | React.PointerEvent): Pt => {
     const rc = svgRef.current!.getBoundingClientRect();
-    const p = e.pointerType === 'pen' ? e.pressure || 0.5 : 0.5;
+    // Pressure only changes width when the user turned it on; otherwise every line is the chosen size.
+    const p = settings.pressure && e.pointerType === 'pen' ? e.pressure || 0.5 : 0.5;
     return [(e.clientX - rc.left) / rc.width, (e.clientY - rc.top) / rc.height, Math.round(p * 100) / 100];
   };
 
@@ -260,12 +293,44 @@ function PageImpl(props: PageProps) {
     };
   }, [drawing, penOnly]);
 
+  // Selection bounds (page fractions).
+  const selected = selection.map((id) => items.find((i) => i.id === id)).filter((i): i is Item => !!i);
+  const bounds = (() => {
+    if (!selected.length) return null;
+    const pts = selected.flatMap(itemPoints);
+    if (!pts.length) return null;
+    const pad = 0.01;
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    return { l: Math.min(...xs) - pad, t: Math.min(...ys) - pad / aspect, r: Math.max(...xs) + pad, b: Math.max(...ys) + pad / aspect };
+  })();
+
+  const deleteSelection = () => {
+    if (!selected.length) return;
+    onUndoStack(selected);
+    const now = Date.now();
+    apply(selected.map((it) => ({ ...it, deleted: true, updatedAt: now, device: deviceId() }) as Item));
+    setSelection([]);
+  };
+
+  useEffect(() => {
+    if (!selection.length) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && (e.target as HTMLElement)?.tagName !== 'INPUT') {
+        e.preventDefault();
+        deleteSelection();
+      } else if (e.key === 'Escape') setSelection([]);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   const onDown = (e: React.PointerEvent) => {
     if (!interactive) return;
     startHold(e);
     if (!drawing) return;
     // Pencil-only: fingers are left to the browser's native (momentum) scrolling.
-    if (e.pointerType === 'touch' && settings.penOnly) return;
+    if (e.pointerType === 'touch' && penOnly) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     try {
@@ -274,18 +339,45 @@ function PageImpl(props: PageProps) {
       /* ignore */
     }
     const pt = toPt(e);
-    if (settings.tool === 'eraser') {
-      eraseAt(pt);
+    const tool = settings.tool;
+    if (tool === 'eraser') return eraseAt(pt);
+    if (tool === 'note') return;
+    if (tool === 'lasso') {
+      if (bounds && pt[0] >= bounds.l && pt[0] <= bounds.r && pt[1] >= bounds.t && pt[1] <= bounds.b) {
+        dragStart.current = [pt[0], pt[1]];
+        setDrag({ dx: 0, dy: 0 });
+        return;
+      }
+      setSelection([]);
+      lasso.current = [[pt[0], pt[1]]];
+      showLasso(lasso.current);
       return;
     }
-    if (settings.tool === 'note') return;
+    if (tool === 'shape') {
+      liveShape.current = {
+        kind: 'shape',
+        id: newId(),
+        page: pageNum,
+        shape: settings.shape ?? 'arrow',
+        x1: pt[0],
+        y1: pt[1],
+        x2: pt[0],
+        y2: pt[1],
+        color: settings.color,
+        width: settings.width,
+        updatedAt: Date.now(),
+        device: deviceId(),
+        by: deviceName(),
+      };
+      return;
+    }
     live.current = {
       kind: 'stroke',
       id: newId(),
       page: pageNum,
-      tool: settings.tool === 'highlighter' ? 'highlighter' : 'pen',
+      tool: tool === 'highlighter' ? 'highlighter' : 'pen',
       color: settings.color,
-      width: settings.tool === 'highlighter' ? settings.width * 4 : settings.width,
+      width: tool === 'highlighter' ? settings.width * 4 : settings.width,
       points: [pt],
       updatedAt: Date.now(),
       device: deviceId(),
@@ -296,28 +388,64 @@ function PageImpl(props: PageProps) {
 
   const onMove = (e: React.PointerEvent) => {
     if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) > 6) cancelHold();
-    if (!drawing || e.buttons === 0) return;
+    if (!drawing || e.buttons === 0 || holdFired.current) return;
+    if (e.pointerType === 'touch' && penOnly) return;
     const events = e.nativeEvent.getCoalescedEvents?.() ?? [];
     const evs = events.length ? events : [e.nativeEvent];
-    if (settings.tool === 'eraser') {
-      if (!holdFired.current) for (const ev of evs) eraseAt(toPt(ev));
+    const tool = settings.tool;
+    if (tool === 'eraser') {
+      for (const ev of evs) eraseAt(toPt(ev));
       return;
     }
-    const s = live.current;
-    if (!s) return;
-    for (const ev of evs) {
-      const pt = toPt(ev);
-      const last = s.points[s.points.length - 1];
-      if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) > 0.0008) s.points.push(pt);
+    const pt = toPt(e);
+    if (tool === 'lasso') {
+      if (dragStart.current) {
+        setDrag({ dx: pt[0] - dragStart.current[0], dy: pt[1] - dragStart.current[1] });
+      } else if (lasso.current) {
+        lasso.current.push([pt[0], pt[1]]);
+        showLasso(lasso.current);
+      }
+      return;
     }
-    showLive(s);
+    if (tool === 'shape' && liveShape.current) {
+      let [x2, y2] = [pt[0], pt[1]];
+      const sh = liveShape.current;
+      if (e.shiftKey) {
+        // Shift: straight lines snap to 45°, boxes become squares/circles.
+        const dx = x2 - sh.x1;
+        const dy = (y2 - sh.y1) * aspect;
+        if (sh.shape === 'line' || sh.shape === 'arrow') {
+          const a = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+          const len = Math.hypot(dx, dy);
+          x2 = sh.x1 + Math.cos(a) * len;
+          y2 = sh.y1 + (Math.sin(a) * len) / aspect;
+        } else {
+          const m = Math.max(Math.abs(dx), Math.abs(dy));
+          x2 = sh.x1 + Math.sign(dx || 1) * m;
+          y2 = sh.y1 + (Math.sign(dy || 1) * m) / aspect;
+        }
+      }
+      sh.x2 = x2;
+      sh.y2 = y2;
+      showShape(sh);
+      return;
+    }
+    const st = live.current;
+    if (!st) return;
+    for (const ev of evs) {
+      const p = toPt(ev);
+      const last = st.points[st.points.length - 1];
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) > 0.0008) st.points.push(p);
+    }
+    showLive(st);
   };
 
   const onUp = (e: React.PointerEvent) => {
     cancelHold();
-    if (e.pointerType === 'touch' && settings.penOnly) return;
+    if (e.pointerType === 'touch' && penOnly) return;
     if (holdFired.current) return;
-    if (settings.tool === 'note' && drawing && !(e.pointerType === 'touch' && settings.penOnly)) {
+    const tool = settings.tool;
+    if (tool === 'note' && drawing) {
       const pt = toPt(e);
       const text = window.prompt('Note');
       if (text && text.trim()) {
@@ -327,22 +455,59 @@ function PageImpl(props: PageProps) {
       }
       return;
     }
-    const s = live.current;
+    if (tool === 'lasso') {
+      if (dragStart.current && drag) {
+        dragStart.current = null;
+        setDrag(null);
+        if (Math.abs(drag.dx) + Math.abs(drag.dy) > 0.001) {
+          onUndoStack(selected);
+          const now = Date.now();
+          apply(selected.map((it) => ({ ...moveItem(it, drag.dx, drag.dy), updatedAt: now, device: deviceId() })));
+        }
+        return;
+      }
+      const poly = lasso.current;
+      lasso.current = null;
+      showLasso(null);
+      if (!poly || poly.length < 3) return;
+      const ids = items
+        .filter((it) => it.kind !== 'bookmark')
+        .filter((it) => {
+          const pts = itemPoints(it);
+          const inside = pts.filter(([x, y]) => pointInPolygon(x, y, poly)).length;
+          return inside > 0 && inside >= pts.length * 0.5;
+        })
+        .map((it) => it.id);
+      setSelection(ids);
+      return;
+    }
+    if (tool === 'shape') {
+      const sh = liveShape.current;
+      liveShape.current = null;
+      showShape(null);
+      if (!sh || Math.hypot(sh.x2 - sh.x1, (sh.y2 - sh.y1) * aspect) < 0.005) return;
+      const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
+      const done: Shape = { ...sh, x1: r4(sh.x1), y1: r4(sh.y1), x2: r4(sh.x2), y2: r4(sh.y2), updatedAt: Date.now() };
+      onUndoStack([{ ...done, deleted: true }]);
+      apply([done]);
+      return;
+    }
+    const st = live.current;
     live.current = null;
     showLive(null);
-    if (!s) return;
-    s.points = s.points.map(([x, y, p]) => [Math.round(x * 1e4) / 1e4, Math.round(y * 1e4) / 1e4, p]);
-    if (s.tool === 'highlighter' && settings.snapText !== false && textRuns.current) {
-      const rects = snapToText(textRuns.current, s.points);
+    if (!st) return;
+    st.points = st.points.map(([x, y, p]) => [Math.round(x * 1e4) / 1e4, Math.round(y * 1e4) / 1e4, p]);
+    if (st.tool === 'highlighter' && settings.snapText !== false && textRuns.current) {
+      const rects = snapToText(textRuns.current, st.points);
       if (rects) {
-        const h: Highlight = { kind: 'highlight', id: s.id, page: pageNum, color: s.color, rects, updatedAt: Date.now(), device: deviceId(), by: deviceName() };
+        const h: Highlight = { kind: 'highlight', id: st.id, page: pageNum, color: st.color, rects, updatedAt: Date.now(), device: deviceId(), by: deviceName() };
         onUndoStack([{ ...h, deleted: true }]);
         apply([h]);
         return;
       }
     }
-    onUndoStack([{ ...s, deleted: true }]);
-    apply([{ ...s, updatedAt: Date.now() }]);
+    onUndoStack([{ ...st, deleted: true }]);
+    apply([{ ...st, updatedAt: Date.now() }]);
   };
 
   const editNote = (n: Note) => {
@@ -352,9 +517,17 @@ function PageImpl(props: PageProps) {
     apply([{ ...n, text, deleted: !text.trim(), updatedAt: Date.now(), device: deviceId() }]);
   };
 
-  const marks = items.filter((i) => i.kind === 'highlight' || (i.kind === 'stroke' && i.tool === 'highlighter'));
-  const pens = items.filter((i): i is Stroke => i.kind === 'stroke' && i.tool === 'pen');
-  const notes = items.filter((i): i is Note => i.kind === 'note');
+  // While dragging a selection, draw the selected items at their new position.
+  const selSet = new Set(selection);
+  const view = drag ? items.map((it) => (selSet.has(it.id) ? moveItem(it, drag.dx, drag.dy) : it)) : items;
+
+  const marks = view.filter((i) => i.kind === 'highlight' || (i.kind === 'stroke' && i.tool === 'highlighter'));
+  const pens = view.filter((i): i is Stroke => i.kind === 'stroke' && i.tool === 'pen');
+  const shapes = view.filter((i): i is Shape => i.kind === 'shape');
+  const notes = view.filter((i): i is Note => i.kind === 'note');
+  const bookmarked = items.some((i) => i.kind === 'bookmark');
+  const dx = drag?.dx ?? 0;
+  const dy = drag?.dy ?? 0;
 
   return (
     <div
@@ -367,22 +540,41 @@ function PageImpl(props: PageProps) {
       <div className="pdf-layer" ref={baseHolder} />
       <div className="detail-layer" ref={detailHolder} />
       <svg className="mark-layer" viewBox={`0 0 ${UNITS} ${H}`} preserveAspectRatio="none">
-        {marks.map((m) => <Mark key={m.id} item={m} aspect={aspect} />)}
+        {marks.map((m) => (
+          <Mark key={m.id} item={m} aspect={aspect} />
+        ))}
         <polyline ref={livePoly} fill="none" strokeOpacity={0.35} strokeLinejoin="round" />
       </svg>
+      {hits?.map(([x, y, w, h], i) => (
+        <div
+          key={i}
+          className={'search-hit' + (i === activeHit ? ' active' : '')}
+          style={{ left: x * cssWidth, top: y * cssHeight, width: w * cssWidth, height: h * cssHeight }}
+        />
+      ))}
       <svg
         ref={svgRef}
         className="ink-layer"
         viewBox={`0 0 ${UNITS} ${H}`}
         preserveAspectRatio="none"
-        style={{ touchAction: drawing ? (penOnly ? 'pan-x pan-y' : 'none') : 'auto', cursor: drawing ? 'crosshair' : 'default', pointerEvents: interactive ? 'auto' : 'none' }}
+        style={{
+          touchAction: drawing ? (penOnly ? 'pan-x pan-y' : 'none') : 'auto',
+          cursor: !drawing ? 'default' : settings.tool === 'lasso' ? (drag ? 'grabbing' : 'default') : 'crosshair',
+          pointerEvents: interactive ? 'auto' : 'none',
+        }}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerCancel={() => {
           cancelHold();
           live.current = null;
+          liveShape.current = null;
+          lasso.current = null;
+          dragStart.current = null;
+          setDrag(null);
           showLive(null);
+          showShape(null);
+          showLasso(null);
         }}
         onContextMenu={(e) => {
           if (!interactive) return;
@@ -390,9 +582,31 @@ function PageImpl(props: PageProps) {
           onPalette(e.clientX, e.clientY);
         }}
       >
-        {pens.map((s) => <Pen key={s.id} s={s} aspect={aspect} />)}
+        {pens.map((st) => (
+          <Pen key={st.id} s={st} aspect={aspect} />
+        ))}
+        {shapes.map((sh) => (
+          <ShapeEl key={sh.id} s={sh} aspect={aspect} />
+        ))}
         <path ref={livePath} />
+        <path ref={liveShapeEl} fill="none" strokeLinecap="round" strokeLinejoin="round" />
+        <polygon ref={lassoEl} className="lasso" />
+        {bounds && (
+          <rect
+            className="selection-box"
+            x={(bounds.l + dx) * UNITS}
+            y={(bounds.t + dy) * H}
+            width={(bounds.r - bounds.l) * UNITS}
+            height={(bounds.b - bounds.t) * H}
+          />
+        )}
       </svg>
+      {bounds && !drag && (
+        <div className="selection-bar" style={{ left: bounds.l * cssWidth, top: bounds.t * cssHeight }}>
+          <span>{selected.length} selected · drag to move</span>
+          <button onClick={deleteSelection}>Delete</button>
+        </div>
+      )}
       {interactive &&
         notes.map((n) => (
           <button key={n.id} className="note" style={{ left: n.x * cssWidth, top: n.y * cssHeight }} onClick={() => editNote(n)} title={n.by ? `${n.text}\n— ${n.by}` : n.text}>
@@ -401,12 +615,12 @@ function PageImpl(props: PageProps) {
           </button>
         ))}
       {!interactive && notes.length > 0 && <div className="note-badge">{notes.length}</div>}
+      {bookmarked && <div className="ribbon" title="Bookmarked" />}
       {interactive &&
         settings.showSources &&
-        items.map((it) => {
-          if (!it.by) return null;
-          const [x, y] =
-            it.kind === 'stroke' ? [it.points[0][0], it.points[0][1]] : it.kind === 'highlight' ? [it.rects[0][0], it.rects[0][1]] : [it.x, it.y];
+        view.map((it) => {
+          if (!it.by || it.kind === 'bookmark') return null;
+          const [x, y] = itemPoints(it)[0] ?? [0, 0];
           return (
             <span key={'src' + it.id} className="source-tag" style={{ left: x * cssWidth, top: y * cssHeight, background: deviceColor(it.by) }}>
               {it.by}
@@ -418,10 +632,40 @@ function PageImpl(props: PageProps) {
   );
 }
 
+export function shapePath(s: Shape, aspect: number): string {
+  const [x1, y1, x2, y2] = [s.x1 * UNITS, s.y1 * UNITS * aspect, s.x2 * UNITS, s.y2 * UNITS * aspect];
+  switch (s.shape) {
+    case 'line':
+      return `M${x1},${y1}L${x2},${y2}`;
+    case 'arrow': {
+      const len = Math.max(10, s.width * UNITS * 4);
+      const [[ax, ay], [bx, by]] = arrowHead(x1, y1, x2, y2, len);
+      return `M${x1},${y1}L${x2},${y2}M${ax},${ay}L${x2},${y2}L${bx},${by}`;
+    }
+    case 'rect':
+      return `M${x1},${y1}H${x2}V${y2}H${x1}Z`;
+    default: {
+      const rx = Math.abs(x2 - x1) / 2;
+      const ry = Math.abs(y2 - y1) / 2;
+      const cx = (x1 + x2) / 2;
+      const cy = (y1 + y2) / 2;
+      return `M${cx - rx},${cy}a${rx},${ry} 0 1,0 ${2 * rx},0a${rx},${ry} 0 1,0 ${-2 * rx},0Z`;
+    }
+  }
+}
+
 const Pen = memo(function Pen({ s, aspect }: { s: Stroke; aspect: number }) {
   return (
     <path d={penOutline(s, aspect)} fill={s.color}>
       {s.by && <title>{'Pen · ' + s.by}</title>}
+    </path>
+  );
+});
+
+const ShapeEl = memo(function ShapeEl({ s, aspect }: { s: Shape; aspect: number }) {
+  return (
+    <path d={shapePath(s, aspect)} fill="none" stroke={s.color} strokeWidth={s.width * UNITS} strokeLinecap="round" strokeLinejoin="round">
+      {s.by && <title>{'Shape · ' + s.by}</title>}
     </path>
   );
 });
@@ -438,16 +682,7 @@ const Mark = memo(function Mark({ item, aspect }: { item: Item; aspect: number }
     );
   }
   if (item.kind === 'stroke') {
-    return (
-      <polyline
-        points={polyline(item, aspect)}
-        fill="none"
-        stroke={item.color}
-        strokeOpacity={0.35}
-        strokeWidth={item.width * UNITS}
-        strokeLinejoin="round"
-      />
-    );
+    return <polyline points={polyline(item, aspect)} fill="none" stroke={item.color} strokeOpacity={0.35} strokeWidth={item.width * UNITS} strokeLinejoin="round" />;
   }
   return null;
 });

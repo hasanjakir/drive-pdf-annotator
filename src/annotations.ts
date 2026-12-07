@@ -2,7 +2,8 @@
 // Deletion is a tombstone (deleted: true), so merging two copies is a simple
 // "newest version of each id wins" and never loses another device's work.
 
-export type Tool = 'pen' | 'highlighter' | 'eraser' | 'note' | 'hand';
+export type Tool = 'pen' | 'highlighter' | 'eraser' | 'note' | 'hand' | 'lasso' | 'shape';
+export type ShapeKind = 'line' | 'arrow' | 'rect' | 'ellipse';
 
 /** x, y are fractions (0..1) of the page width/height; p is pen pressure. */
 export type Pt = [x: number, y: number, p: number];
@@ -40,12 +41,38 @@ export interface Highlight extends Base {
   rects: [number, number, number, number][];
 }
 
-export type Item = Stroke | Note | Highlight;
+/** Straight line, arrow, rectangle or ellipse between two corner points (page fractions). */
+export interface Shape extends Base {
+  kind: 'shape';
+  shape: ShapeKind;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  width: number;
+}
+
+/** User bookmark on a page. */
+export interface Bookmark extends Base {
+  kind: 'bookmark';
+  title: string;
+}
+
+export type Item = Stroke | Note | Highlight | Shape | Bookmark;
+
+/** Last reading position, shared between devices (newest wins). */
+export interface Position {
+  page: number;
+  updatedAt: number;
+  by?: string;
+}
 
 export interface AnnotationDoc {
   format: 'drive-pdf-annotator/1';
   pdfId: string;
   items: Record<string, Item>;
+  position?: Position;
 }
 
 export function emptyDoc(pdfId: string): AnnotationDoc {
@@ -99,7 +126,10 @@ export function merge(a: AnnotationDoc, b: AnnotationDoc): AnnotationDoc {
   for (const [id, item] of Object.entries(b.items)) {
     items[id] = items[id] ? newer(items[id], item) : item;
   }
-  return { ...a, items };
+  const pa = a.position;
+  const pb = b.position;
+  const position = !pa ? pb : !pb ? pa : pb.updatedAt > pa.updatedAt ? pb : pa;
+  return { ...a, items, position };
 }
 
 /** True if `a` contains something `b` lacks or has an older version of. */
@@ -108,13 +138,13 @@ export function hasNewerThan(a: AnnotationDoc, b: AnnotationDoc): boolean {
     const other = b.items[id];
     if (!other || item.updatedAt > other.updatedAt || (item.deleted && !other.deleted)) return true;
   }
-  return false;
+  return !!a.position && (!b.position || a.position.updatedAt > b.position.updatedAt);
 }
 
 export function parseDoc(text: string, pdfId: string): AnnotationDoc {
   try {
     const d = JSON.parse(text);
-    if (d && typeof d.items === 'object') return { format: 'drive-pdf-annotator/1', pdfId, items: d.items };
+    if (d && typeof d.items === 'object') return { format: 'drive-pdf-annotator/1', pdfId, items: d.items, position: d.position };
   } catch {
     /* fall through */
   }
@@ -196,6 +226,10 @@ export function hitTest(doc: AnnotationDoc, page: number, x: number, y: number, 
           break;
         }
       }
+    } else if (item.kind === 'shape') {
+      if (shapeDistance(item, x, y, aspect) <= radius + item.width / 2) hits.push(item.id);
+    } else if (item.kind === 'bookmark') {
+      continue;
     } else if (item.kind === 'highlight') {
       const r = radius;
       if (item.rects.some(([rx, ry, rw, rh]) => x >= rx - r && x <= rx + rw + r && y * aspect >= (ry - r) * aspect && y <= ry + rh + r / aspect))
@@ -205,4 +239,76 @@ export function hitTest(doc: AnnotationDoc, page: number, x: number, y: number, 
     }
   }
   return hits;
+}
+
+/** Approximate distance from (x, y) to a shape's outline, in page-width units. */
+export function shapeDistance(s: Shape, x: number, y: number, aspect: number): number {
+  const Y = (v: number) => v * aspect;
+  if (s.shape === 'line' || s.shape === 'arrow') return segDist(x, Y(y), s.x1, Y(s.y1), s.x2, Y(s.y2));
+  const [l, r] = [Math.min(s.x1, s.x2), Math.max(s.x1, s.x2)];
+  const [t, b] = [Math.min(s.y1, s.y2), Math.max(s.y1, s.y2)];
+  if (s.shape === 'rect') {
+    return Math.min(
+      segDist(x, Y(y), l, Y(t), r, Y(t)),
+      segDist(x, Y(y), r, Y(t), r, Y(b)),
+      segDist(x, Y(y), r, Y(b), l, Y(b)),
+      segDist(x, Y(y), l, Y(b), l, Y(t)),
+    );
+  }
+  const cx = (l + r) / 2;
+  const cy = Y((t + b) / 2);
+  const rx = (r - l) / 2 || 1e-6;
+  const ry = Y((b - t) / 2) || 1e-6;
+  const k = Math.hypot((x - cx) / rx, (Y(y) - cy) / ry);
+  return Math.abs(k - 1) * Math.min(rx, ry);
+}
+
+/** Representative points of an item, for lasso selection. */
+export function itemPoints(it: Item): [number, number][] {
+  switch (it.kind) {
+    case 'stroke':
+      return it.points.map(([x, y]) => [x, y]);
+    case 'highlight':
+      return it.rects.flatMap(([x, y, w, h]) => [
+        [x, y],
+        [x + w, y + h],
+        [x + w / 2, y + h / 2],
+      ]);
+    case 'shape':
+      return [
+        [it.x1, it.y1],
+        [it.x2, it.y2],
+        [(it.x1 + it.x2) / 2, (it.y1 + it.y2) / 2],
+      ];
+    case 'note':
+      return [[it.x, it.y]];
+    default:
+      return [];
+  }
+}
+
+/** Returns a copy of the item moved by (dx, dy) page fractions. */
+export function moveItem(it: Item, dx: number, dy: number): Item {
+  switch (it.kind) {
+    case 'stroke':
+      return { ...it, points: it.points.map(([x, y, p]) => [x + dx, y + dy, p]) };
+    case 'highlight':
+      return { ...it, rects: it.rects.map(([x, y, w, h]) => [x + dx, y + dy, w, h]) };
+    case 'shape':
+      return { ...it, x1: it.x1 + dx, y1: it.y1 + dy, x2: it.x2 + dx, y2: it.y2 + dy };
+    case 'note':
+      return { ...it, x: it.x + dx, y: it.y + dy };
+    default:
+      return it;
+  }
+}
+
+export function pointInPolygon(x: number, y: number, poly: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AnnotationDoc, Item } from './annotations';
-import { deviceId, emptyDoc, hasNewerThan, merge, parseDoc } from './annotations';
+import { deviceId, deviceName, emptyDoc, hasNewerThan, merge, parseDoc } from './annotations';
 import type { DriveItem } from './drive';
 import { AuthError, createSidecar, downloadText, findSidecar, getMeta, updateSidecar } from './drive';
 
@@ -206,5 +206,16 @@ export function useAnnotationSync(pdf: DriveItem | null) {
     [publish, scheduleSave],
   );
 
-  return { doc, status, lastSync, incoming, apply, saveNow: save };
+  /** Remember the reading position (shared with other devices). */
+  const setPosition = useCallback(
+    (page: number) => {
+      const d = docRef.current;
+      if (!d || d.position?.page === page) return;
+      publish({ ...d, position: { page, updatedAt: Date.now(), by: deviceName() } });
+      scheduleSave(3000);
+    },
+    [publish, scheduleSave],
+  );
+
+  return { doc, status, lastSync, incoming, apply, setPosition, saveNow: save };
 }
