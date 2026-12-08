@@ -143,6 +143,9 @@ export default function Viewer(props: Props) {
   // --- Zoom with anchor: keep the point under the cursor/fingers in place ---
   const anchor = useRef<{ x: number; y: number } | null>(null);
   const clearTransform = useRef(false);
+  // Exact anchor for wheel/pinch zoom: a point on a page (as fractions of that page) that must
+  // end up at screen point (ax, ay). Page-based, so gaps and centring between pages can't drift it.
+  const pin = useRef<{ page: string; fx: number; fy: number; ax: number; ay: number } | null>(null);
   const prevWidth = useRef(cssWidth);
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -152,6 +155,17 @@ export default function Viewer(props: Props) {
       clearTransform.current = false;
       const c = el.firstElementChild as HTMLElement;
       c.style.transform = c.style.willChange = '';
+    }
+    const p = pin.current;
+    pin.current = null;
+    if (el && p) {
+      const pg = el.querySelector<HTMLElement>(`[data-page="${p.page}"]`);
+      if (pg) {
+        const r = pg.getBoundingClientRect();
+        el.scrollLeft += r.left + p.fx * r.width - p.ax;
+        el.scrollTop += r.top + p.fy * r.height - p.ay;
+        return;
+      }
     }
     if (!el || old === cssWidth) return;
     const r = el.getBoundingClientRect();
@@ -179,14 +193,24 @@ export default function Viewer(props: Props) {
     let praf = 0;
     let idle = 0;
     const content = () => el.firstElementChild as HTMLElement | null;
+    // Displayed zoom eases toward the target, so wheel notches glide instead of jumping.
+    let shown = 1;
+    let easing = false;
     const paint = () => {
       praf = 0;
+      shown = easing ? shown + (target - shown) * 0.35 : target;
+      if (Math.abs(target - shown) < target * 0.002) shown = target;
       const c = content();
-      if (c) c.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${target / start})`;
+      if (c) c.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${shown / start})`;
+      if (shown !== target) praf = requestAnimationFrame(paint);
+      else if (pendingCommit) commit();
     };
-    const begin = (x: number, y: number) => {
+    let pendingCommit = false;
+    const begin = (x: number, y: number, ease: boolean) => {
       active = true;
-      start = target = zoomRef.current;
+      easing = ease;
+      pendingCommit = false;
+      start = target = shown = zoomRef.current;
       sx = x;
       sy = y;
       dx = dy = 0;
@@ -203,19 +227,47 @@ export default function Viewer(props: Props) {
     };
     const commit = () => {
       if (!active) return;
+      // Let the glide finish first; commit when it reaches the target.
+      if (shown !== target) {
+        pendingCommit = true;
+        if (!praf) praf = requestAnimationFrame(paint);
+        return;
+      }
+      pendingCommit = false;
       active = false;
       window.clearTimeout(idle);
       cancelAnimationFrame(praf);
       praf = 0;
       const c = content();
-      el.scrollLeft -= dx;
-      el.scrollTop -= dy;
       if (Math.abs(target - start) < 0.001) {
         if (c) c.style.transform = c.style.willChange = '';
+        el.scrollLeft -= dx;
+        el.scrollTop -= dy;
         return;
       }
-      // Pan by the finger movement, then let the zoom-anchor effect scale around the anchor.
-      anchor.current = { x: sx + dx, y: sy + dy };
+      // Remember which point of which page is under the cursor/fingers as shown right now
+      // (transform included), so the re-laid-out page lands exactly there.
+      const ax = sx + dx;
+      const ay = sy + dy;
+      let best: HTMLElement | null = null;
+      let bestD = Infinity;
+      for (const pg of el.querySelectorAll<HTMLElement>('[data-page]')) {
+        const r = pg.getBoundingClientRect();
+        const d = Math.hypot(Math.max(r.left - ax, 0, ax - r.right), Math.max(r.top - ay, 0, ay - r.bottom));
+        if (d < bestD) {
+          bestD = d;
+          best = pg;
+        }
+        if (d === 0) break;
+      }
+      if (best) {
+        const r = best.getBoundingClientRect();
+        pin.current = { page: best.dataset.page!, fx: (ax - r.left) / r.width, fy: (ay - r.top) / r.height, ax, ay };
+      } else {
+        el.scrollLeft -= dx;
+        el.scrollTop -= dy;
+        anchor.current = { x: ax, y: ay };
+      }
       clearTransform.current = true;
       setZoom(target);
       // If the width did not change after rounding, still drop the transform.
@@ -234,19 +286,26 @@ export default function Viewer(props: Props) {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       // Moving the mouse far mid-zoom: finish this zoom and start a new one around the new point.
-      if (active && Math.hypot(e.clientX - sx, e.clientY - sy) > 40) commit();
-      if (!active) begin(e.clientX, e.clientY);
+      if (active && !pendingCommit && Math.hypot(e.clientX - sx, e.clientY - sy) > 40) {
+        shown = target;
+        commit();
+      }
+      if (active && pendingCommit) pendingCommit = false; // wheel turned again before the commit
+      if (!active) begin(e.clientX, e.clientY, true);
       const dyw = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
       update(target * Math.exp(-Math.max(-60, Math.min(60, dyw)) * 0.004));
       window.clearTimeout(idle);
-      idle = window.setTimeout(commit, 180);
+      idle = window.setTimeout(commit, 220);
     };
     // iPad / Safari pinch.
     const onGestureStart = (e: Event) => {
       e.preventDefault();
       const g = e as Event & { clientX: number; clientY: number };
-      if (active) commit();
-      begin(g.clientX, g.clientY);
+      if (active) {
+        shown = target;
+        commit();
+      }
+      begin(g.clientX, g.clientY, false);
     };
     const onGestureChange = (e: Event) => {
       e.preventDefault();
@@ -258,6 +317,7 @@ export default function Viewer(props: Props) {
     };
     const onGestureEnd = (e: Event) => {
       e.preventDefault();
+      shown = target;
       commit();
     };
     el.addEventListener('wheel', onWheel, { passive: false });
