@@ -154,6 +154,8 @@ button:disabled { opacity: .35; cursor: default; }
 .toolbar { display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 12px; background: var(--subtle); border: 1px solid var(--line); flex-wrap: wrap; }
 .stage { position: relative; flex: 1; min-height: 0; }
 .scroller { position: absolute; inset: 0; overflow: auto; -webkit-overflow-scrolling: touch; }
+.tool-hand .scroller { cursor: grab; }
+.scroller.grabbing, .scroller.grabbing * { cursor: grabbing !important; }
 .pages { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 16px 16px 96px; width: max-content; min-width: 100%; margin: 0 auto; }
 .mode-two .pages { flex-direction: row; flex-wrap: wrap; justify-content: center; align-content: flex-start; min-width: 0; }
 .mode-grid .pages { flex-direction: row; flex-wrap: wrap; justify-content: center; align-content: flex-start; width: auto; gap: 20px; padding: 24px 24px 96px; }

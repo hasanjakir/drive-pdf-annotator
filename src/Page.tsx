@@ -758,7 +758,7 @@ function PageImpl(props: PageProps) {
         preserveAspectRatio="none"
         style={{
           touchAction: drawing ? (penOnly || settings.tool === 'sign' ? 'pan-x pan-y' : 'none') : 'auto',
-          cursor: !drawing ? 'default' : settings.tool === 'lasso' ? (drag ? 'grabbing' : 'default') : settings.tool === 'eraser' ? 'none' : 'crosshair',
+          cursor: !drawing ? (settings.tool === 'hand' && interactive ? 'grab' : 'default') : settings.tool === 'lasso' ? (drag ? 'grabbing' : 'default') : settings.tool === 'eraser' ? 'none' : 'crosshair',
           pointerEvents: interactive ? 'auto' : 'none',
         }}
         onPointerDown={onDown}

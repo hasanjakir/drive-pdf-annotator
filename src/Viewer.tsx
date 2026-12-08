@@ -167,106 +167,162 @@ export default function Viewer(props: Props) {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    // Ctrl + wheel (and trackpad pinch, which browsers report as ctrl + wheel).
-    let pending = 1;
-    let raf = 0;
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-      pending *= Math.exp(-Math.max(-60, Math.min(60, dy)) * 0.0045);
-      anchor.current = { x: e.clientX, y: e.clientY };
-      if (!raf)
-        raf = requestAnimationFrame(() => {
-          raf = 0;
-          setZoom(clampZoom(zoomRef.current * pending));
-          pending = 1;
-        });
-    };
-    // iPad / Safari pinch: scale the already-rendered pages with a GPU transform while the
-    // fingers move (no re-render, so no jitter), then commit the zoom once when they lift.
+    // Zoom preview: while the wheel turns or the fingers pinch, scale the already-rendered pages
+    // with a GPU transform (no re-render, so it stays smooth), then commit the real zoom once.
+    let active = false;
     let start = 1;
+    let target = 1;
     let sx = 0;
     let sy = 0;
-    let target = 1;
     let dx = 0;
     let dy = 0;
-    let pinching = false;
     let praf = 0;
+    let idle = 0;
     const content = () => el.firstElementChild as HTMLElement | null;
     const paint = () => {
       praf = 0;
       const c = content();
       if (c) c.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${target / start})`;
     };
-    const onGestureStart = (e: Event) => {
-      e.preventDefault();
-      const g = e as Event & { clientX: number; clientY: number };
+    const begin = (x: number, y: number) => {
+      active = true;
       start = target = zoomRef.current;
-      sx = g.clientX;
-      sy = g.clientY;
+      sx = x;
+      sy = y;
       dx = dy = 0;
-      pinching = true;
       const c = content();
       if (c) {
         const r = c.getBoundingClientRect();
-        c.style.transformOrigin = `${sx - r.left}px ${sy - r.top}px`;
+        c.style.transformOrigin = `${x - r.left}px ${y - r.top}px`;
         c.style.willChange = 'transform';
       }
     };
-    const onGestureChange = (e: Event) => {
-      e.preventDefault();
-      if (!pinching) return;
-      const g = e as Event & { scale: number; clientX: number; clientY: number };
-      target = clampZoom(start * g.scale);
-      dx = g.clientX - sx;
-      dy = g.clientY - sy;
+    const update = (z: number) => {
+      target = clampZoom(z);
       if (!praf) praf = requestAnimationFrame(paint);
     };
-    const onGestureEnd = (e: Event) => {
-      e.preventDefault();
-      if (!pinching) return;
-      pinching = false;
+    const commit = () => {
+      if (!active) return;
+      active = false;
+      window.clearTimeout(idle);
       cancelAnimationFrame(praf);
       praf = 0;
       const c = content();
-      if (Math.abs(target - start) < 0.001) {
-        if (c) c.style.transform = c.style.willChange = '';
-        el.scrollLeft -= dx;
-        el.scrollTop -= dy;
-        return;
-      }
-      // Pan by the finger movement, then let the zoom-anchor effect scale around the fingers.
       el.scrollLeft -= dx;
       el.scrollTop -= dy;
+      if (Math.abs(target - start) < 0.001) {
+        if (c) c.style.transform = c.style.willChange = '';
+        return;
+      }
+      // Pan by the finger movement, then let the zoom-anchor effect scale around the anchor.
       anchor.current = { x: sx + dx, y: sy + dy };
       clearTransform.current = true;
       setZoom(target);
       // If the width did not change after rounding, still drop the transform.
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (!clearTransform.current) return;
-        clearTransform.current = false;
-        const c2 = content();
-        if (c2) c2.style.transform = c2.style.willChange = '';
-      }));
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (!clearTransform.current) return;
+          clearTransform.current = false;
+          const c2 = content();
+          if (c2) c2.style.transform = c2.style.willChange = '';
+        }),
+      );
+    };
+
+    // Ctrl + wheel (and trackpad pinch, which browsers report as ctrl + wheel).
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      // Moving the mouse far mid-zoom: finish this zoom and start a new one around the new point.
+      if (active && Math.hypot(e.clientX - sx, e.clientY - sy) > 40) commit();
+      if (!active) begin(e.clientX, e.clientY);
+      const dyw = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+      update(target * Math.exp(-Math.max(-60, Math.min(60, dyw)) * 0.004));
+      window.clearTimeout(idle);
+      idle = window.setTimeout(commit, 180);
+    };
+    // iPad / Safari pinch.
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      const g = e as Event & { clientX: number; clientY: number };
+      if (active) commit();
+      begin(g.clientX, g.clientY);
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      if (!active) return;
+      const g = e as Event & { scale: number; clientX: number; clientY: number };
+      dx = g.clientX - sx;
+      dy = g.clientY - sy;
+      update(start * g.scale);
+    };
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault();
+      commit();
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('gesturestart', onGestureStart);
     el.addEventListener('gesturechange', onGestureChange);
     el.addEventListener('gestureend', onGestureEnd);
     return () => {
-      cancelAnimationFrame(raf);
+      window.clearTimeout(idle);
       cancelAnimationFrame(praf);
-      el.removeEventListener('gestureend', onGestureEnd);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('gesturestart', onGestureStart);
       el.removeEventListener('gesturechange', onGestureChange);
+      el.removeEventListener('gestureend', onGestureEnd);
     };
   }, [setZoom]);
 
   // Single-page mode: scroll wheel / trackpad and finger swipes turn pages.
+
   const turnRef = useRef(onTurn);
   turnRef.current = onTurn;
+  // Hand tool on a laptop: drag with the mouse to move the page (middle button works with any tool).
+  // In single-page view, when the page fits, a sideways drag turns the page.
+  const handTool = settings.tool === 'hand';
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let drag: { x: number; y: number; l: number; t: number; id: number } | null = null;
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return; // fingers already scroll natively
+      const middle = e.button === 1;
+      if (!middle && !(handTool && e.button === 0)) return;
+      if ((e.target as Element).closest('button, input, textarea, a, .note, .sig, .palette')) return;
+      e.preventDefault();
+      drag = { x: e.clientX, y: e.clientY, l: el.scrollLeft, t: el.scrollTop, id: e.pointerId };
+      el.classList.add('grabbing');
+    };
+    const onMove = (e: PointerEvent) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      el.scrollLeft = drag.l - (e.clientX - drag.x);
+      el.scrollTop = drag.t - (e.clientY - drag.y);
+    };
+    const onUp = (e: PointerEvent) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      drag = null;
+      el.classList.remove('grabbing');
+      if (modeRef.current === 'single' && el.scrollWidth <= el.clientWidth + 2 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5)
+        turnRef.current(dx < 0 ? 1 : -1);
+    };
+    el.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      el.classList.remove('grabbing');
+      el.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [handTool]);
+
   const fingersFree = settings.tool === 'hand' || !!settings.penOnly;
   const fingersFreeRef = useRef(fingersFree);
   fingersFreeRef.current = fingersFree;
