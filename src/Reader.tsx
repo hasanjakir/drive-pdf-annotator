@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DriveItem } from './drive';
-import { AuthError, setStarred, uploadPdf } from './drive';
+import { AuthError, setStarred, uploadPdf, userName as fetchUserName } from './drive';
+import CommentsPane from './CommentsPane';
 import SignaturePad, { savedSignature } from './SignaturePad';
 import { loadPdf } from './offline';
 import SidePanel from './SidePanel';
@@ -99,6 +100,27 @@ export default function Reader({
   const [darkPages, setDarkPages] = useState(() => localStorage.getItem('darkPages') !== '0');
   const [starred, setStarredState] = useState(!!pdf.starred);
   const [toast, setToast] = useState<string | null>(null);
+  // Comments pane (right side).
+  const [commentsOpen, setCommentsOpen] = useState(() => localStorage.getItem('commentsOpen') === '1');
+  const [focusComment, setFocusComment] = useState<{ id: string; n: number } | null>(null);
+  const [commentChip, setCommentChip] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [me, setMe] = useState(() => localStorage.getItem('userName') || '');
+  useEffect(() => {
+    fetchUserName()
+      .then((n) => n && setMe(n))
+      .catch(() => {});
+  }, []);
+  useEffect(() => localStorage.setItem('commentsOpen', commentsOpen ? '1' : '0'), [commentsOpen]);
+  useEffect(() => {
+    if (!commentChip) return;
+    const t = window.setTimeout(() => setCommentChip(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [commentChip]);
+  const openComments = useCallback((id: string) => {
+    setCommentChip(null);
+    setCommentsOpen(true);
+    setFocusComment((f) => ({ id, n: (f?.n ?? 0) + 1 }));
+  }, []);
   const [settings, setSettings] = useState<PenSettings>(() =>
     loadJSON('pen', { tool: 'pen', color: COLORS[0], width: 0.0025, penOnly: false, snapText: true } as PenSettings),
   );
@@ -543,6 +565,14 @@ export default function Reader({
         </div>
 
         <button
+          className={'icon-btn' + (commentsOpen ? ' active' : '')}
+          onClick={() => setCommentsOpen((o) => !o)}
+          title="Comments"
+          aria-label="Comments"
+        >
+          <Icon name="comment" />
+        </button>
+        <button
           className={'icon-btn' + (pageBookmark ? ' active' : '')}
           onClick={toggleBookmark}
           title={pageBookmark ? 'Remove bookmark from this page' : 'Bookmark this page'}
@@ -607,6 +637,15 @@ export default function Reader({
       )}
       <main className={'stage' + (theme.resolved === 'dark' && darkPages ? ' dark-pages' : '')}>
         {toast && <div className="toast">{toast}</div>}
+        {commentChip && (
+          <button
+            className="comment-chip"
+            style={{ left: commentChip.x, top: commentChip.y }}
+            onClick={() => openComments(commentChip.id)}
+          >
+            <Icon name="comment" size={15} /> Comment
+          </button>
+        )}
         {bytes && doc ? (
           <Viewer
             bytes={bytes}
@@ -627,6 +666,8 @@ export default function Reader({
             onPdf={setPdfDoc}
             hits={shownHits}
             onNeedSignature={() => setSigPad(true)}
+            onHighlight={(h, x, y) => setCommentChip({ id: h.id, x, y })}
+            onOpenComments={openComments}
             activeHit={panel === 'search' ? activeHit : null}
           />
         ) : (
@@ -678,6 +719,17 @@ export default function Reader({
           </button>
         </div>
       </main>
+      {commentsOpen && doc && (
+        <CommentsPane
+          doc={doc}
+          apply={apply}
+          onUndoStack={pushUndo}
+          goTo={goTo}
+          onClose={() => setCommentsOpen(false)}
+          focusId={focusComment ? focusComment.id + '#' + focusComment.n : null}
+          userName={me}
+        />
+      )}
       </div>
 
       {sigPad && (

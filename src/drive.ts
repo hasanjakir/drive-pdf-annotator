@@ -223,3 +223,13 @@ export async function uploadPdf(name: string, parents: string[] | undefined, byt
   });
   return res.json();
 }
+
+/** The signed-in Google account's display name (cached), used to label comments. */
+export async function userName(): Promise<string> {
+  const cached = localStorage.getItem('userName');
+  if (cached) return cached;
+  const res = await api('https://www.googleapis.com/drive/v3/about?fields=user(displayName)');
+  const name = ((await res.json()) as { user?: { displayName?: string } }).user?.displayName ?? '';
+  if (name) localStorage.setItem('userName', name);
+  return name;
+}

@@ -75,6 +75,7 @@ export function signOut(): void {
   const t = getToken();
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(HINT_KEY);
+  localStorage.removeItem('userName');
   if (t) {
     fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t), { method: 'POST' }).catch(() => {});
   }

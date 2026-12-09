@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 // Legacy build: works on older Safari / iPadOS versions too.
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import type { AnnotationDoc, Item, ShapeKind, Tool } from './annotations';
+import type { AnnotationDoc, Highlight, Item, ShapeKind, Tool } from './annotations';
 import Page, { renderBase } from './Page';
 import { CANCEL_INPUT, gesture } from './gesture';
 
@@ -49,13 +49,15 @@ interface Props {
   hits?: Map<number, [number, number, number, number][]>;
   activeHit?: { page: number; index: number } | null;
   onNeedSignature?: () => void;
+  onHighlight?: (h: Highlight, x: number, y: number) => void;
+  onOpenComments?: (id: string) => void;
 }
 
 const EMPTY: Item[] = [];
 const GAP = 16;
 
 export default function Viewer(props: Props) {
-  const { bytes, doc, apply, settings, zoom, setZoom, mode, setMode, page, setPage, jump, onPageCount, onUndoStack, onPalette, onTurn, onPdf, hits, activeHit, onNeedSignature } = props;
+  const { bytes, doc, apply, settings, zoom, setZoom, mode, setMode, page, setPage, jump, onPageCount, onUndoStack, onPalette, onTurn, onPdf, hits, activeHit, onNeedSignature, onHighlight, onOpenComments } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [pdf, setPdf] = useState<pdfjs.PDFDocumentProxy | null>(null);
   const [aspects, setAspects] = useState<number[]>([]);
@@ -555,6 +557,8 @@ export default function Viewer(props: Props) {
     onPalette,
     hits: hits?.get(n),
     onNeedSignature,
+    onHighlight,
+    onOpenComments,
     activeHit: activeHit && activeHit.page === n ? activeHit.index : undefined,
     onSelect:
       mode === 'grid'

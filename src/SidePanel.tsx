@@ -62,7 +62,7 @@ export default function SidePanel(p: Props) {
 
   const live = Object.values(p.doc.items).filter((i) => !i.deleted);
   const bookmarks = live.filter((i): i is Bookmark => i.kind === 'bookmark').sort((a, b) => a.page - b.page);
-  const annotations = live.filter((i) => i.kind !== 'bookmark').sort((a, b) => a.page - b.page || a.updatedAt - b.updatedAt);
+  const annotations = live.filter((i) => i.kind !== 'bookmark' && i.kind !== 'comment').sort((a, b) => a.page - b.page || a.updatedAt - b.updatedAt);
 
   return (
     <aside className="side-panel" style={{ width }}>

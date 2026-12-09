@@ -179,6 +179,25 @@ export function snapToText(runs: TextRun[], pts: Pt[]): [number, number, number,
   return rects.length ? rects.map(([x, y, w, h]) => [round(x), round(y), round(w), round(h)]) : null;
 }
 
+/** The text covered by highlight rects (characters whose centre is inside a rect), in reading order. */
+export function textInRects(runs: TextRun[], rects: [number, number, number, number][]): string {
+  const lines: string[] = [];
+  for (const l of linesOf(runs)) {
+    let line = '';
+    for (const r of l.runs) {
+      let part = '';
+      for (let i = 0; i < r.str.length; i++) {
+        const cx = (r.xs[i] + r.xs[i + 1]) / 2;
+        const cy = (r.top + r.bottom) / 2;
+        if (rects.some(([x, y, w, h]) => cx >= x && cx <= x + w && cy >= y && cy <= y + h)) part += r.str[i];
+      }
+      if (part) line += (line && !line.endsWith(' ') && !part.startsWith(' ') ? ' ' : '') + part;
+    }
+    if (line.trim()) lines.push(line.trim());
+  }
+  return lines.join(' ').replace(/\s+/g, ' ').slice(0, 2000);
+}
+
 function round(v: number) {
   return Math.round(v * 1e5) / 1e5;
 }

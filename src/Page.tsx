@@ -4,9 +4,10 @@ import type { AnnotationDoc, Highlight, Item, Note, Pt, Shape, Signature, Stroke
 import { savedSignature } from './SignaturePad';
 import { deviceColor, deviceId, deviceName, eraseStrokePart, hitTest, itemPoints, moveItem, newId, pointInPolygon } from './annotations';
 import { arrowHead } from './exportPdf';
+import { Icon } from './icons';
 import { UNITS, penGeometry, polyline } from './ink';
 import type { TextRun } from './textSnap';
-import { loadTextRuns, snapToText } from './textSnap';
+import { loadTextRuns, snapToText, textInRects } from './textSnap';
 import { CANCEL_INPUT, gesture } from './gesture';
 import type { PenSettings } from './Viewer';
 
@@ -107,10 +108,14 @@ export interface PageProps {
   activeHit?: number;
   /** Called when the sign tool is used before a signature exists. */
   onNeedSignature?: () => void;
+  /** A highlight/underline was just made (to offer "Add comment"). */
+  onHighlight?: (h: Highlight, x: number, y: number) => void;
+  /** Open the comments for a highlight. */
+  onOpenComments?: (id: string) => void;
 }
 
 function PageImpl(props: PageProps) {
-  const { pdf, pageNum, cssWidth, aspect, items, getDoc, apply, settings, interactive, scroller, onUndoStack, onPalette, onSelect, hits, activeHit, onNeedSignature } = props;
+  const { pdf, pageNum, cssWidth, aspect, items, getDoc, apply, settings, interactive, scroller, onUndoStack, onPalette, onSelect, hits, activeHit, onNeedSignature, onHighlight, onOpenComments } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const baseHolder = useRef<HTMLDivElement>(null);
   const detailHolder = useRef<HTMLDivElement>(null);
@@ -520,8 +525,10 @@ function PageImpl(props: PageProps) {
   }, []);
   const touchIds = useRef(new Set<number>());
 
+  const handTap = useRef<{ x: number; y: number } | null>(null);
   const onDown = (e: React.PointerEvent) => {
     if (!interactive) return;
+    handTap.current = settings.tool === 'hand' ? { x: e.clientX, y: e.clientY } : null;
     if (e.pointerType === 'touch') {
       touchIds.current.add(e.pointerId);
       // Two fingers = pinch zoom, never ink.
@@ -664,6 +671,15 @@ function PageImpl(props: PageProps) {
       touchIds.current.delete(e.pointerId);
       if (gesture.pinch || many) return;
     }
+    // Hand tool: tapping a highlight opens its comments.
+    const tap = handTap.current;
+    handTap.current = null;
+    if (tap && !holdFired.current && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 8 && onOpenComments) {
+      const pt = toPt(e);
+      const doc = getDoc();
+      const id = hitTest(doc, pageNum, pt[0], pt[1], 0.004, aspect).find((i) => doc.items[i]?.kind === 'highlight');
+      if (id) onOpenComments(id);
+    }
     cancelHold();
     if (settings.tool === 'sign') {
       const t = signTap.current;
@@ -740,9 +756,13 @@ function PageImpl(props: PageProps) {
     if (st.tool === 'highlighter' && snapping && textRuns.current) {
       const rects = snapToText(textRuns.current, st.points);
       if (rects) {
-        const h: Highlight = { kind: 'highlight', id: st.id, page: pageNum, color: st.color, rects, ...(underline ? { style: 'underline' as const } : {}), updatedAt: Date.now(), device: deviceId(), by: deviceName() };
+        const now = Date.now();
+        const text = textInRects(textRuns.current, rects);
+        const author = localStorage.getItem('userName') || undefined;
+        const h: Highlight = { kind: 'highlight', id: st.id, page: pageNum, color: st.color, rects, ...(underline ? { style: 'underline' as const } : {}), ...(text ? { text } : {}), ...(author ? { author } : {}), createdAt: now, updatedAt: now, device: deviceId(), by: deviceName() };
         onUndoStack([{ ...h, deleted: true }]);
         apply([h]);
+        onHighlight?.(h, e.clientX, e.clientY);
         return;
       }
     }
@@ -772,6 +792,10 @@ function PageImpl(props: PageProps) {
   const notes = view.filter((i): i is Note => i.kind === 'note');
   const bookmarked = items.some((i) => i.kind === 'bookmark');
   const signatures = view.filter((i): i is Signature => i.kind === 'signature');
+  // Highlights that have comments get a small speech-bubble badge at their end.
+  const commentCount = new Map<string, number>();
+  for (const i of items) if (i.kind === 'comment') commentCount.set(i.target, (commentCount.get(i.target) ?? 0) + 1);
+  const commented = view.filter((i): i is Highlight => i.kind === 'highlight' && commentCount.has(i.id));
   const signMode = interactive && settings.tool === 'sign';
   const dx = drag?.dx ?? 0;
   const dy = drag?.dy ?? 0;
@@ -867,6 +891,24 @@ function PageImpl(props: PageProps) {
           <button onClick={deleteSelection}>Delete</button>
         </div>
       )}
+      {interactive &&
+        commented.map((h) => {
+          const [x, y, w] = h.rects[0];
+          return (
+            <button
+              key={'c' + h.id}
+              className="comment-badge"
+              style={{ left: (x + w) * cssWidth, top: y * cssHeight, borderColor: h.color }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => onOpenComments?.(h.id)}
+              title="Show comments"
+              aria-label="Show comments"
+            >
+              <Icon name="comment" size={12} />
+              {commentCount.get(h.id)}
+            </button>
+          );
+        })}
       {interactive &&
         notes.map((n) => (
           <button key={n.id} className="note" style={{ left: n.x * cssWidth, top: n.y * cssHeight }} onClick={() => editNote(n)} title={n.by ? `${n.text}\n— ${n.by}` : n.text}>

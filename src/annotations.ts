@@ -16,6 +16,10 @@ interface Base {
   device?: string;
   /** Name of the device that created it, e.g. "iPad" or "Laptop". */
   by?: string;
+  /** Google account name of the person who created it. */
+  author?: string;
+  /** When it was first made (ms). Older items only have updatedAt. */
+  createdAt?: number;
 }
 
 export interface Stroke extends Base {
@@ -41,6 +45,15 @@ export interface Highlight extends Base {
   /** 'underline' draws a line under the text instead of a translucent band. */
   style?: 'underline';
   rects: [number, number, number, number][];
+  /** The text that was highlighted, for the comments pane. */
+  text?: string;
+}
+
+/** A comment on a highlight/underline (target = its id). Separate items, so two devices can comment at once. */
+export interface Comment extends Base {
+  kind: 'comment';
+  target: string;
+  text: string;
 }
 
 /** Straight line, arrow, rectangle or ellipse between two corner points (page fractions). */
@@ -71,7 +84,7 @@ export interface Signature extends Base {
   src: string;
 }
 
-export type Item = Stroke | Note | Highlight | Shape | Bookmark | Signature;
+export type Item = Stroke | Note | Highlight | Shape | Bookmark | Signature | Comment;
 
 /** Last reading position, shared between devices (newest wins). */
 export interface Position {
@@ -240,7 +253,7 @@ export function hitTest(doc: AnnotationDoc, page: number, x: number, y: number, 
       }
     } else if (item.kind === 'shape') {
       if (shapeDistance(item, x, y, aspect) <= radius + item.width / 2) hits.push(item.id);
-    } else if (item.kind === 'bookmark') {
+    } else if (item.kind === 'bookmark' || item.kind === 'comment') {
       continue;
     } else if (item.kind === 'signature') {
       if (x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h) hits.push(item.id);
