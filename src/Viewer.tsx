@@ -4,6 +4,7 @@ import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { AnnotationDoc, Item, ShapeKind, Tool } from './annotations';
 import Page, { renderBase } from './Page';
+import { CANCEL_INPUT, gesture } from './gesture';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -297,40 +298,63 @@ export default function Viewer(props: Props) {
       window.clearTimeout(idle);
       idle = window.setTimeout(commit, 220);
     };
-    // iPad / Safari pinch.
-    const onGestureStart = (e: Event) => {
-      e.preventDefault();
-      const g = e as Event & { clientX: number; clientY: number };
+    // iPad pinch, from raw touches: scale from the finger distance, pan with the fingers' midpoint.
+    // (Safari's gesture events are only blocked, so the browser never zooms or scrolls on its own.)
+    let d0 = 0;
+    const fingers = (e: TouchEvent) =>
+      Array.from(e.touches).filter((t) => (t as Touch & { touchType?: string }).touchType !== 'stylus');
+    const onTouchStart = (e: TouchEvent) => {
+      const f = fingers(e);
+      if (f.length !== 2 || gesture.pinch) return;
+      if (e.cancelable) e.preventDefault();
+      gesture.pinch = true;
+      window.dispatchEvent(new Event(CANCEL_INPUT));
       if (active) {
         shown = target;
         commit();
       }
-      begin(g.clientX, g.clientY, false);
+      d0 = Math.hypot(f[0].clientX - f[1].clientX, f[0].clientY - f[1].clientY) || 1;
+      begin((f[0].clientX + f[1].clientX) / 2, (f[0].clientY + f[1].clientY) / 2, false);
     };
-    const onGestureChange = (e: Event) => {
-      e.preventDefault();
-      if (!active) return;
-      const g = e as Event & { scale: number; clientX: number; clientY: number };
-      dx = g.clientX - sx;
-      dy = g.clientY - sy;
-      update(start * g.scale);
+    const onTouchMove = (e: TouchEvent) => {
+      if (!gesture.pinch) return;
+      if (e.cancelable) e.preventDefault();
+      const f = fingers(e);
+      if (f.length < 2 || !active) return;
+      const d = Math.hypot(f[0].clientX - f[1].clientX, f[0].clientY - f[1].clientY);
+      dx = (f[0].clientX + f[1].clientX) / 2 - sx;
+      dy = (f[0].clientY + f[1].clientY) / 2 - sy;
+      update(start * (d / d0));
     };
-    const onGestureEnd = (e: Event) => {
-      e.preventDefault();
-      shown = target;
-      commit();
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!gesture.pinch) return;
+      if (fingers(e).length < 2 && active) {
+        shown = target;
+        commit();
+      }
+      if (e.touches.length === 0) gesture.pinch = false;
     };
+    const block = (e: Event) => e.preventDefault();
     el.addEventListener('wheel', onWheel, { passive: false });
-    el.addEventListener('gesturestart', onGestureStart);
-    el.addEventListener('gesturechange', onGestureChange);
-    el.addEventListener('gestureend', onGestureEnd);
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd);
+    el.addEventListener('touchcancel', onTouchEnd);
+    el.addEventListener('gesturestart', block);
+    el.addEventListener('gesturechange', block);
+    el.addEventListener('gestureend', block);
     return () => {
       window.clearTimeout(idle);
       cancelAnimationFrame(praf);
       el.removeEventListener('wheel', onWheel);
-      el.removeEventListener('gesturestart', onGestureStart);
-      el.removeEventListener('gesturechange', onGestureChange);
-      el.removeEventListener('gestureend', onGestureEnd);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('gesturestart', block);
+      el.removeEventListener('gesturechange', block);
+      el.removeEventListener('gestureend', block);
+      gesture.pinch = false;
     };
   }, [setZoom]);
 

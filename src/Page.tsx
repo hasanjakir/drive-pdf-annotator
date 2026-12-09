@@ -7,6 +7,7 @@ import { arrowHead } from './exportPdf';
 import { UNITS, penGeometry, polyline } from './ink';
 import type { TextRun } from './textSnap';
 import { loadTextRuns, snapToText } from './textSnap';
+import { CANCEL_INPUT, gesture } from './gesture';
 import type { PenSettings } from './Viewer';
 
 /** Max pixels for the whole-page bitmap (~16 MB). Detail above that is rendered for the visible area only. */
@@ -173,7 +174,17 @@ function PageImpl(props: PageProps) {
       for (const c of holder.querySelectorAll('canvas')) c.width = c.height = 0;
       holder.replaceChildren();
     };
-    clear();
+    // On a zoom change keep the old sharp tile, stretched to the new size, until the new one is ready
+    // (instead of flashing to the blurrier whole-page bitmap).
+    if (holder && visible) {
+      const prevW = Number(holder.dataset.w) || cssWidth;
+      const k = cssWidth / prevW;
+      if (k !== 1)
+        for (const c of holder.querySelectorAll('canvas')) {
+          for (const prop of ['left', 'top', 'width', 'height'] as const) c.style[prop] = `${parseFloat(c.style[prop]) * k}px`;
+        }
+      holder.dataset.w = String(cssWidth);
+    } else clear();
     if (!visible || !holder || !sc) return;
     let task: RenderTask | null = null;
     let timer = 0;
@@ -485,8 +496,40 @@ function PageImpl(props: PageProps) {
     img.src = src;
   };
 
+  // Drop whatever a finger started (stroke, shape, lasso...), e.g. when a second finger begins a pinch.
+  const cancelInput = () => {
+    cancelHold();
+    endErase();
+    showEraser(null);
+    signTap.current = null;
+    live.current = null;
+    liveShape.current = null;
+    lasso.current = null;
+    dragStart.current = null;
+    setDrag(null);
+    showLive(null);
+    showShape(null);
+    showLasso(null);
+  };
+  const cancelRef = useRef(cancelInput);
+  cancelRef.current = cancelInput;
+  useEffect(() => {
+    const f = () => cancelRef.current();
+    window.addEventListener(CANCEL_INPUT, f);
+    return () => window.removeEventListener(CANCEL_INPUT, f);
+  }, []);
+  const touchIds = useRef(new Set<number>());
+
   const onDown = (e: React.PointerEvent) => {
     if (!interactive) return;
+    if (e.pointerType === 'touch') {
+      touchIds.current.add(e.pointerId);
+      // Two fingers = pinch zoom, never ink.
+      if (gesture.pinch || touchIds.current.size > 1) {
+        cancelInput();
+        return;
+      }
+    }
     startHold(e);
     if (!drawing) return;
     if (settings.tool === 'sign') {
@@ -556,6 +599,7 @@ function PageImpl(props: PageProps) {
   };
 
   const onMove = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch' && (gesture.pinch || touchIds.current.size > 1)) return;
     if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) > 6) cancelHold();
     if (drawing && settings.tool === 'eraser' && !(e.pointerType === 'touch' && penOnly)) showEraser(toPt(e));
     if (!drawing || e.buttons === 0 || holdFired.current) return;
@@ -615,6 +659,11 @@ function PageImpl(props: PageProps) {
   };
 
   const onUp = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') {
+      const many = touchIds.current.size > 1;
+      touchIds.current.delete(e.pointerId);
+      if (gesture.pinch || many) return;
+    }
     cancelHold();
     if (settings.tool === 'sign') {
       const t = signTap.current;
@@ -765,19 +814,9 @@ function PageImpl(props: PageProps) {
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerLeave={() => showEraser(null)}
-        onPointerCancel={() => {
-          cancelHold();
-          endErase();
-          showEraser(null);
-          signTap.current = null;
-          live.current = null;
-          liveShape.current = null;
-          lasso.current = null;
-          dragStart.current = null;
-          setDrag(null);
-          showLive(null);
-          showShape(null);
-          showLasso(null);
+        onPointerCancel={(e) => {
+          touchIds.current.delete(e.pointerId);
+          cancelInput();
         }}
         onContextMenu={(e) => {
           if (!interactive) return;
