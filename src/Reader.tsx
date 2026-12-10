@@ -216,12 +216,14 @@ export default function Reader({
       setSettings((s) => ({
         ...s,
         tool,
+        // Each tool remembers the colour it was last used with.
         color:
-          tool === 'highlighter' && !HL_COLORS.includes(s.color)
+          s.colors?.[tool] ??
+          (tool === 'highlighter' && !HL_COLORS.includes(s.color)
             ? HL_COLORS[0]
             : (tool === 'pen' || tool === 'underline') && !COLORS.includes(s.color)
               ? COLORS[0]
-              : s.color,
+              : s.color),
       })),
     [],
   );
@@ -428,7 +430,7 @@ export default function Reader({
         className={'swatch' + (settings.color === c ? ' active' : '')}
         style={{ ['--c' as string]: c }}
         onClick={() => {
-          setSettings((s) => ({ ...s, color: c }));
+          setSettings((s) => ({ ...s, color: c, colors: { ...s.colors, [s.tool]: c } }));
           onPick?.();
         }}
         title={c}
