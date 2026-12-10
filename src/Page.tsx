@@ -115,7 +115,7 @@ export interface PageProps {
 }
 
 function PageImpl(props: PageProps) {
-  const { pdf, pageNum, cssWidth, aspect, items, getDoc, apply, settings, interactive, scroller, onUndoStack, onPalette, onSelect, hits, activeHit, onNeedSignature, onHighlight, onOpenComments } = props;
+  const { pdf, pageNum, cssWidth, aspect, items, getDoc, apply, settings, interactive, scroller, onUndoStack, onPalette, onSelect, hits, activeHit, onNeedSignature, onOpenComments } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
   const baseHolder = useRef<HTMLDivElement>(null);
   const detailHolder = useRef<HTMLDivElement>(null);
@@ -525,15 +525,35 @@ function PageImpl(props: PageProps) {
   }, []);
   const touchIds = useRef(new Set<number>());
 
-  const handTap = useRef<{ x: number; y: number } | null>(null);
+  // Double-click / double-tap on a highlight opens its comments (with any tool but the eraser).
+  const downAt = useRef<{ x: number; y: number } | null>(null);
+  const lastTap = useRef<{ t: number; x: number; y: number; created?: Item } | null>(null);
+  const highlightAt = (pt: Pt) => {
+    const doc = getDoc();
+    return hitTest(doc, pageNum, pt[0], pt[1], 0.004, aspect).find((i) => doc.items[i]?.kind === 'highlight');
+  };
   const onDown = (e: React.PointerEvent) => {
     if (!interactive) return;
-    handTap.current = settings.tool === 'hand' ? { x: e.clientX, y: e.clientY } : null;
     if (e.pointerType === 'touch') {
       touchIds.current.add(e.pointerId);
       // Two fingers = pinch zoom, never ink.
       if (gesture.pinch || touchIds.current.size > 1) {
         cancelInput();
+        return;
+      }
+    }
+    downAt.current = { x: e.clientX, y: e.clientY };
+    const lt = lastTap.current;
+    if (lt && onOpenComments && settings.tool !== 'eraser' && Date.now() - lt.t < 450 && Math.hypot(e.clientX - lt.x, e.clientY - lt.y) < 25) {
+      const id = highlightAt(toPt(e));
+      if (id) {
+        e.preventDefault();
+        // Drop the dot the first tap may have drawn.
+        if (lt.created) apply([{ ...lt.created, deleted: true, updatedAt: Date.now() } as Item]);
+        lastTap.current = null;
+        downAt.current = null;
+        cancelInput();
+        onOpenComments(id);
         return;
       }
     }
@@ -671,15 +691,11 @@ function PageImpl(props: PageProps) {
       touchIds.current.delete(e.pointerId);
       if (gesture.pinch || many) return;
     }
-    // Hand tool: tapping a highlight opens its comments.
-    const tap = handTap.current;
-    handTap.current = null;
-    if (tap && !holdFired.current && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 8 && onOpenComments) {
-      const pt = toPt(e);
-      const doc = getDoc();
-      const id = hitTest(doc, pageNum, pt[0], pt[1], 0.004, aspect).find((i) => doc.items[i]?.kind === 'highlight');
-      if (id) onOpenComments(id);
-    }
+    const da = downAt.current;
+    downAt.current = null;
+    const isTap = !!da && !holdFired.current && Math.hypot(e.clientX - da.x, e.clientY - da.y) < 8;
+    lastTap.current = isTap ? { t: Date.now(), x: e.clientX, y: e.clientY } : null;
+    const tapOnHighlight = isTap && !!highlightAt(toPt(e));
     cancelHold();
     if (settings.tool === 'sign') {
       const t = signTap.current;
@@ -755,6 +771,8 @@ function PageImpl(props: PageProps) {
     const underline = settings.tool === 'underline';
     if (st.tool === 'highlighter' && snapping && textRuns.current) {
       const rects = snapToText(textRuns.current, st.points);
+      // A tap on an existing highlight is (half of) a double-tap, not a new highlight.
+      if (rects && tapOnHighlight) return;
       if (rects) {
         const now = Date.now();
         const text = textInRects(textRuns.current, rects);
@@ -762,7 +780,7 @@ function PageImpl(props: PageProps) {
         const h: Highlight = { kind: 'highlight', id: st.id, page: pageNum, color: st.color, rects, ...(underline ? { style: 'underline' as const } : {}), ...(text ? { text } : {}), ...(author ? { author } : {}), createdAt: now, updatedAt: now, device: deviceId(), by: deviceName() };
         onUndoStack([{ ...h, deleted: true }]);
         apply([h]);
-        onHighlight?.(h, e.clientX, e.clientY);
+        if (lastTap.current) lastTap.current.created = h;
         return;
       }
     }
@@ -771,8 +789,11 @@ function PageImpl(props: PageProps) {
       st.tool = 'pen';
       st.width = settings.width;
     }
+    if (tapOnHighlight && st.tool === 'highlighter') return;
     onUndoStack([{ ...st, deleted: true }]);
-    apply([{ ...st, updatedAt: Date.now() }]);
+    const done = { ...st, updatedAt: Date.now() };
+    apply([done]);
+    if (tapOnHighlight && lastTap.current) lastTap.current.created = done;
   };
 
   const editNote = (n: Note) => {

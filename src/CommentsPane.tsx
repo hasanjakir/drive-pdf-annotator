@@ -38,8 +38,10 @@ export default function CommentsPane({ doc, apply, onUndoStack, goTo, onClose, f
   const byTarget = new Map<string, Comment[]>();
   for (const c of live) if (c.kind === 'comment') byTarget.set(c.target, [...(byTarget.get(c.target) ?? []), c]);
   for (const list of byTarget.values()) list.sort((a, b) => (a.createdAt ?? a.updatedAt) - (b.createdAt ?? b.updatedAt));
-  const [onlyCommented, setOnlyCommented] = useState(false);
-  const shown = onlyCommented ? marks.filter((m) => byTarget.has(m.id)) : marks;
+  // Default: only highlights that have comments; the one being opened is always shown.
+  const [onlyCommented, setOnlyCommented] = useState(true);
+  const focusTarget = focusId?.split('#')[0];
+  const shown = onlyCommented ? marks.filter((m) => byTarget.has(m.id) || m.id === focusTarget) : marks;
   const total = [...byTarget.entries()].filter(([t]) => marks.some((m) => m.id === t)).reduce((n, [, l]) => n + l.length, 0);
 
   const body = useRef<HTMLDivElement>(null);
@@ -92,7 +94,7 @@ export default function CommentsPane({ doc, apply, onUndoStack, goTo, onClose, f
       <div className="c-body" ref={body}>
         {!shown.length && (
           <p className="side-empty">
-            {onlyCommented ? 'No comments yet.' : 'Highlight or underline some text, then add a comment to it here. With the hand tool, tap a highlight to jump to its comments.'}
+            {onlyCommented ? 'No comments yet. Double-click (or double-tap) a highlight to comment on it.' : 'No highlights yet. Highlight or underline some text, then double-click it to comment.'}
           </p>
         )}
         {shown.map((h) => (
